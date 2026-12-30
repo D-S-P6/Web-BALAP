@@ -61,11 +61,16 @@
       '<div class="field"><label for="uRole">Peran</label><select id="uRole"><option value="panitia">Panitia</option><option value="admin">Admin</option></select></div>' +
       '<button class="btn" type="submit">Kirim undangan</button></form><div class="table-wrap"><table><thead><tr><th>Username</th><th>Email</th><th>Peran</th><th>Status</th><th>Pengelolaan akun</th></tr></thead><tbody>' +
       (users.length ? users.map(u => {
-        const self = u.user_id === A.getSessionUserId();
+        const hasUserId = typeof u.user_id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(u.user_id);
+        const self = hasUserId && u.user_id === A.getSessionUserId();
         const roleControl = self
           ? '<span class="pill">Sesi saat ini</span>'
-          : '<div class="role-control"><select data-user-role aria-label="Peran untuk ' + A.esc(u.username || 'akun') + '"><option value="panitia"' + (u.peran === 'panitia' ? ' selected' : '') + '>Panitia</option><option value="admin"' + (u.peran === 'admin' ? ' selected' : '') + '>Admin</option></select><button class="btn ghost sm" data-action="user-role-save" data-id="' + A.esc(u.user_id) + '">Simpan</button></div>';
-        const usernameControl = '<div class="role-control"><input data-user-username aria-label="Username" autocomplete="off" minlength="3" maxlength="50" pattern="[a-z0-9_\\-]{3,50}" value="' + A.esc(u.username || '') + '" required><button class="btn ghost sm" data-action="user-username-save" data-id="' + A.esc(u.user_id) + '">Simpan</button></div>';
+          : (hasUserId
+            ? '<div class="role-control"><select data-user-role aria-label="Peran untuk ' + A.esc(u.username || 'akun') + '"><option value="panitia"' + (u.peran === 'panitia' ? ' selected' : '') + '>Panitia</option><option value="admin"' + (u.peran === 'admin' ? ' selected' : '') + '>Admin</option></select><button class="btn ghost sm" data-action="user-role-save" data-id="' + A.esc(u.user_id) + '">Simpan</button></div>'
+            : '<span class="pill">Perbarui fungsi staff-access</span>');
+        const usernameControl = hasUserId
+          ? '<div class="role-control"><input data-user-username aria-label="Username" autocomplete="off" minlength="3" maxlength="50" pattern="[a-z0-9_\\-]{3,50}" value="' + A.esc(u.username || '') + '" required><button class="btn ghost sm" data-action="user-username-save" data-id="' + A.esc(u.user_id) + '">Simpan</button></div>'
+          : A.esc(u.username || 'Username belum tersedia');
         return '<tr><td>' + usernameControl + '</td><td>' + A.esc(u.email || '') + '</td><td>' + A.esc(u.peran) + '</td><td>' + (u.menunggu ? 'Menunggu aktivasi' : (Number(u.aktif) ? 'Aktif' : 'Nonaktif')) + '</td><td>' + roleControl + '</td></tr>';
       }).join('') : '<tr><td colspan="5">Belum ada akun.</td></tr>') +
       '</tbody></table></div></section>' +

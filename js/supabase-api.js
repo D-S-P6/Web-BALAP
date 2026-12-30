@@ -34,6 +34,8 @@
 
   const normalizeEmail = value => String(value || '').trim().toLowerCase();
   const normalizeUsername = value => String(value || '').trim().toLowerCase();
+  const isUuid = value => typeof value === 'string' &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
   const inviteRedirect = () => window.location.origin + window.location.pathname;
 
   async function currentProfile(userId) {
@@ -401,6 +403,7 @@
       return { items: result.items };
     },
     updateUserRole: async function (input) {
+      if (!isUuid(input.userId)) throw new Error('ID akun belum tersedia. Deploy ulang fungsi staff-access lalu muat ulang halaman.');
       const { error } = await requireClient().rpc('update_staff_role', {
         p_user_id: input.userId,
         p_role: input.role
@@ -409,6 +412,7 @@
       return { ok: true };
     },
     updateUserUsername: async function (input) {
+      if (!isUuid(input.userId)) throw new Error('ID akun belum tersedia. Deploy ulang fungsi staff-access lalu muat ulang halaman.');
       const { error } = await requireClient().rpc('update_staff_username', {
         p_user_id: input.userId,
         p_username: normalizeUsername(input.username)
