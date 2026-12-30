@@ -55,17 +55,19 @@
       '<section class="card"><h2>Informasi Pit Stop</h2><p class="card-sub">Nama, kategori, dan keterangan tampil pada halaman Pit Stop.</p><div class="grid g2">' + pitstopFields + '</div>' +
         '<div class="field" style="margin-top:16px"><label for="sKategoriPS4">Rincian kategori PS4 (satu kategori per baris)</label><textarea id="sKategoriPS4">' + A.esc((Array.isArray(s.kategoriPS4) ? s.kategoriPS4 : A.D.kategoriPS4).join('\n')) + '</textarea></div>' +
       '</section><button class="btn" type="submit">Simpan semua informasi</button></form></section>' +
-      '<section class="card"><h2>' + A.ic('user') + 'Undang akun</h2><p class="card-sub">Undangan dikirim ke email; penerima membuat kata sandinya sendiri melalui tautan.</p>' +
+      '<section class="card"><h2>' + A.ic('user') + 'Undang akun</h2><p class="card-sub">Email dipakai untuk undangan dan login. Username yang akan ditampilkan di aplikasi.</p>' +
       '<form class="form" id="userForm"><div class="field"><label for="uEmail">Email akun</label><input id="uEmail" type="email" maxlength="254" autocomplete="email" required></div>' +
+      '<div class="field"><label for="uUsername">Username</label><input id="uUsername" autocomplete="off" minlength="3" maxlength="50" pattern="[a-z0-9_\\-]{3,50}" required></div>' +
       '<div class="field"><label for="uRole">Peran</label><select id="uRole"><option value="panitia">Panitia</option><option value="admin">Admin</option></select></div>' +
-      '<button class="btn" type="submit">Kirim undangan</button></form><div class="table-wrap"><table><thead><tr><th>Email</th><th>Peran</th><th>Status</th><th>Aksi</th></tr></thead><tbody>' +
+      '<button class="btn" type="submit">Kirim undangan</button></form><div class="table-wrap"><table><thead><tr><th>Username</th><th>Email</th><th>Peran</th><th>Status</th><th>Pengelolaan akun</th></tr></thead><tbody>' +
       (users.length ? users.map(u => {
         const self = u.user_id === A.getSessionUserId();
         const roleControl = self
           ? '<span class="pill">Sesi saat ini</span>'
-          : '<div class="role-control"><select data-user-role aria-label="Peran untuk ' + A.esc(u.email) + '"><option value="panitia"' + (u.peran === 'panitia' ? ' selected' : '') + '>Panitia</option><option value="admin"' + (u.peran === 'admin' ? ' selected' : '') + '>Admin</option></select><button class="btn ghost sm" data-action="user-role-save" data-id="' + A.esc(u.user_id) + '">Simpan</button></div>';
-        return '<tr><td>' + A.esc(u.email) + '</td><td>' + A.esc(u.peran) + '</td><td>' + (u.menunggu ? 'Menunggu aktivasi' : (Number(u.aktif) ? 'Aktif' : 'Nonaktif')) + '</td><td>' + roleControl + '</td></tr>';
-      }).join('') : '<tr><td colspan="4">Belum ada akun.</td></tr>') +
+          : '<div class="role-control"><select data-user-role aria-label="Peran untuk ' + A.esc(u.username || 'akun') + '"><option value="panitia"' + (u.peran === 'panitia' ? ' selected' : '') + '>Panitia</option><option value="admin"' + (u.peran === 'admin' ? ' selected' : '') + '>Admin</option></select><button class="btn ghost sm" data-action="user-role-save" data-id="' + A.esc(u.user_id) + '">Simpan</button></div>';
+        const usernameControl = '<div class="role-control"><input data-user-username aria-label="Username" autocomplete="off" minlength="3" maxlength="50" pattern="[a-z0-9_\\-]{3,50}" value="' + A.esc(u.username || '') + '" required><button class="btn ghost sm" data-action="user-username-save" data-id="' + A.esc(u.user_id) + '">Simpan</button></div>';
+        return '<tr><td>' + usernameControl + '</td><td>' + A.esc(u.email || '') + '</td><td>' + A.esc(u.peran) + '</td><td>' + (u.menunggu ? 'Menunggu aktivasi' : (Number(u.aktif) ? 'Aktif' : 'Nonaktif')) + '</td><td>' + roleControl + '</td></tr>';
+      }).join('') : '<tr><td colspan="5">Belum ada akun.</td></tr>') +
       '</tbody></table></div></section>' +
       '<section class="card"><h2>' + A.ic('download') + 'Database dan cadangan</h2><p class="card-sub">Ekspor JSON sebagai cadangan data.</p><button class="btn" data-action="backup-data">Ekspor data JSON</button> <button class="btn ghost" data-action="print-backup-guide">Panduan database</button></section>';
   };

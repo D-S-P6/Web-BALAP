@@ -2,7 +2,7 @@
   window.BALAPPages = window.BALAPPages || {};
   window.BALAPPages.kas = function () {
     const A = window.BALAPApp;
-    const canDelete = A.getSessionRole() === 'admin';
+    const canDelete = !A.isLocalPreview() && ['admin', 'panitia'].includes(A.getSessionRole());
     const filter = A.getKasFilter();
     const all = A.buildKas();
     const rows = all.filter(r => filter === 'Semua' || (filter === 'Masuk' ? r.masuk > 0 : r.keluar > 0));
@@ -13,7 +13,7 @@
       '<section class="card"><h2>' + A.ic('receipt') + 'Laporan kas BALAP ' + A.D.tahunIni + '</h2><div class="tabs" style="margin-bottom:16px">' + ['Semua', 'Masuk', 'Keluar'].map(f => '<button class="tab" data-action="kas-filter" data-f="' + f + '" aria-pressed="' + (f === filter) + '">' + f + '</button>').join('') + '</div><div class="table-wrap"><table><thead><tr><th>Waktu</th><th>Keterangan</th><th>Kategori</th><th class="num">Masuk</th><th class="num">Keluar</th><th class="num">Saldo</th>' + (canDelete ? '<th>Aksi</th>' : '') + '</tr></thead><tbody>' +
       (rows.length
         ? rows.map(r => '<tr><td>' + A.esc(r.tgl) + '</td><td>' + A.esc(r.ket) + '</td><td><span class="pill">' + A.esc(r.kat) + '</span></td><td class="num in">' + (r.masuk ? A.rp(r.masuk) : '') + '</td><td class="num out">' + (r.keluar ? A.rp(r.keluar) : '') + '</td><td class="num">' + A.rp(r.saldo) + '</td>' +
-          (canDelete && r.id && r.source ? '<td><button class="btn ghost sm danger" data-action="delete-record" data-kind="' + (r.source === 'sale' ? 'sale' : 'finance') + '" data-id="' + A.esc(r.id.replace(/^sale-/, '')) + '">Hapus</button></td>' : (canDelete ? '<td></td>' : '')) + '</tr>').join('')
+          (canDelete ? '<td>' + (r.id && r.source && A.canDeleteRecord(r.createdBy) ? '<button class="btn ghost sm danger" data-action="delete-record" data-kind="' + (r.source === 'sale' ? 'sale' : 'finance') + '" data-id="' + A.esc(r.id.replace(/^sale-/, '')) + '">Hapus</button>' : '') + '</td>' : '') + '</tr>').join('')
         : '<tr><td colspan="' + (canDelete ? 7 : 6) + '"><span class="empty">Belum ada transaksi keuangan.</span></td></tr>') + '</tbody></table></div></section>';
   };
 })();

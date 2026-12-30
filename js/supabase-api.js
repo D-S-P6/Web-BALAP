@@ -33,15 +33,23 @@
   }
 
   const normalizeEmail = value => String(value || '').trim().toLowerCase();
+  const normalizeUsername = value => String(value || '').trim().toLowerCase();
   const inviteRedirect = () => window.location.origin + window.location.pathname;
 
   async function currentProfile(userId) {
     const { data, error } = await requireClient().from('profiles')
-      .select('email,role,active,invite_pending')
+      .select('email,username,role,active,invite_pending')
       .eq('user_id', userId)
       .single();
     if (error) throw new Error('Profil akun tidak dapat dibaca: ' + error.message);
     return data;
+  }
+
+  async function currentUserId() {
+    const { data, error } = await requireClient().auth.getUser();
+    if (error) throw new Error(error.message);
+    if (!data.user) throw new Error('Sesi panitia tidak ditemukan.');
+    return data.user.id;
   }
 
   async function eventId() {
@@ -73,32 +81,31 @@
     const { data: pit, error: pitError } = await db.from('pit_stops')
       .select('id').eq('code', input.code).eq('event_id', await eventId()).single();
     if (pitError) throw new Error(pitError.message);
-    const { error } = await db.from('daily_sales').upsert({
-      pit_stop_id: pit.id,
-      business_date: input.date,
-      rupiah_amount: input.rupiah,
-      voucher_amount: input.voucher,
-      qris_amount: input.qris
-    }, { onConflict: 'pit_stop_id,business_date' });
+    const { error } = await db.rpc('save_daily_sale', {
+      p_pit_stop_id: pit.id,
+      p_business_date: input.date,
+      p_rupiah_amount: input.rupiah,
+      p_voucher_amount: input.voucher,
+      p_qris_amount: input.qris
+    });
     if (error) throw new Error(error.message);
     return { ok: true };
   }
 
   async function addGarap(input) {
-    const { error } = await requireClient().from('garap_sessions').upsert({
-      event_id: await eventId(),
-      session_date: input.date,
-      ps1_count: input.ps1,
-      ps2_count: input.ps2,
-      ps3_anak_count: input.ps3Anak,
-      ps3_seragam_count: input.ps3Seragam,
-      ps3_cowok_count: input.ps3Cowok,
-      ps3_religi_count: input.ps3Religi,
-      ps3_lainnya_count: input.ps3Lainnya,
-      ps4_count: input.ps4,
-      ps5_count: input.ps5,
-      box_ps4_count: input.boxPs4
-    }, { onConflict: 'event_id,session_date' });
+    const { error } = await requireClient().rpc('save_garap_session', {
+      p_session_date: input.date,
+      p_ps1_count: input.ps1,
+      p_ps2_count: input.ps2,
+      p_ps3_anak_count: input.ps3Anak,
+      p_ps3_seragam_count: input.ps3Seragam,
+      p_ps3_cowok_count: input.ps3Cowok,
+      p_ps3_religi_count: input.ps3Religi,
+      p_ps3_lainnya_count: input.ps3Lainnya,
+      p_ps4_count: input.ps4,
+      p_ps5_count: input.ps5,
+      p_box_ps4_count: input.boxPs4
+    });
     if (error) throw new Error(error.message);
     return { ok: true };
   }
@@ -108,15 +115,16 @@
     const currentEventId = await eventId();
     const [transactions, sales] = await Promise.all([
       rows(db.from('finance_transactions')
-        .select('id,transaction_date,kind,description,amount,direction')
+        .select('id,transaction_date,kind,description,amount,direction,created_by')
         .eq('event_id', currentEventId).order('transaction_date').order('id')),
       rows(db.from('daily_sales')
-        .select('id,business_date,total_amount,pit_stops!inner(code,event_id)')
+        .select('id,business_date,total_amount,created_by,pit_stops!inner(code,event_id)')
         .eq('pit_stops.event_id', currentEventId)
         .order('business_date').order('id'))
     ]);
     const items = transactions.map(item => ({
       id: item.id,
+      createdBy: item.created_by,
       source: 'finance',
       date: item.transaction_date,
       description: item.description,
@@ -126,6 +134,7 @@
     }));
     sales.forEach(item => items.push({
       id: 'sale-' + item.id,
+      createdBy: item.created_by,
       source: 'sale',
       date: item.business_date,
       description: 'Penjualan ' + (item.pit_stops ? item.pit_stops.code : ''),
@@ -152,7 +161,7 @@
           authenticated: false,
           setup_required: false,
           invite_pending: true,
-          user: { email: profile.email, role: profile.role }
+          user: { username: profile.username, role: profile.role }
         };
       }
       if (!profile.active || !['admin', 'panitia'].includes(profile.role)) {
@@ -163,12 +172,13 @@
         authenticated: true,
         setup_required: false,
         invite_pending: false,
-        user: { id: user.id, name: profile.email, email: profile.email, role: profile.role }
+        user: { id: user.id, name: profile.username || 'Username belum diatur', username: profile.username, role: profile.role }
       };
     },
     setup: async function (values) {
       return invoke('setup', {
         email: normalizeEmail(values.email),
+        username: normalizeUsername(values.username),
         setupSecret: values.setupSecret,
         redirectTo: inviteRedirect()
       });
@@ -185,7 +195,7 @@
         await requireClient().auth.signOut();
         throw new Error('Akun belum aktif atau tidak memiliki akses panitia.');
       }
-      return { user: { id: data.user.id, email: profile.email, name: profile.email, role: profile.role } };
+      return { user: { id: data.user.id, name: profile.username || 'Username belum diatur', username: profile.username, role: profile.role } };
     },
     completeInvite: async function (password) {
       const db = requireClient();
@@ -202,11 +212,11 @@
     },
     news: async function () {
       const items = await rows(requireClient().from('news')
-        .select('id,label,title,content,published_at')
+        .select('id,label,title,content,published_at,created_by')
         .eq('event_id', await eventId())
         .order('published_at', { ascending: false }));
       return { items: items.map(item => ({
-        id: item.id, label: item.label, judul: item.title,
+        id: item.id, createdBy: item.created_by, label: item.label, judul: item.title,
         isi: item.content, tanggal: item.published_at
       })) };
     },
@@ -215,7 +225,8 @@
     },
     addNews: async function (input) {
       const { error } = await requireClient().from('news').insert({
-        event_id: await eventId(), label: input.label, title: input.title, content: input.content
+        event_id: await eventId(), label: input.label, title: input.title,
+        content: input.content, created_by: await currentUserId()
       });
       if (error) throw new Error(error.message);
       return { ok: true };
@@ -235,7 +246,7 @@
     },
     stockHistory: async function () {
       const items = await rows(requireClient().from('stock_bag_entries')
-        .select('id,amount,created_at,actor_email,is_baseline,pit_stops!inner(code,event_id)')
+        .select('id,amount,created_at,created_by,actor_username,is_baseline,pit_stops!inner(code,event_id)')
         .eq('pit_stops.event_id', await eventId())
         .order('created_at').order('id'));
       const totals = {};
@@ -245,11 +256,12 @@
         const createdAt = new Date(item.created_at);
         return {
           id: item.id,
+          createdBy: item.created_by,
           ps: code,
           jumlah: Number(item.amount),
           setelah: totals[code],
           waktu: Number.isNaN(createdAt.getTime()) ? item.created_at : createdAt.toLocaleString('id-ID'),
-          petugas: item.is_baseline ? 'Saldo awal' : (item.actor_email || 'Panitia'),
+          petugas: item.is_baseline ? 'Saldo awal' : (item.actor_username || 'Panitia'),
           isBaseline: Boolean(item.is_baseline)
         };
       }) };
@@ -276,18 +288,19 @@
         kind: input.type === 'expense' ? 'operasional' : 'penerimaan_lain',
         description: input.description,
         amount: input.amount,
-        direction: input.type === 'expense' ? 'keluar' : 'masuk'
+        direction: input.type === 'expense' ? 'keluar' : 'masuk',
+        created_by: await currentUserId()
       });
       if (error) throw new Error(error.message);
       return { ok: true };
     },
     distributions: async function () {
       const items = await rows(requireClient().from('distributions')
-        .select('id,recipient,amount,description,distribution_date')
+        .select('id,recipient,amount,description,distribution_date,created_by')
         .eq('event_id', await eventId())
         .order('distribution_date', { ascending: false }));
       return { items: items.map(item => ({
-        id: item.id, penerima: item.recipient, jumlah: item.amount,
+        id: item.id, createdBy: item.created_by, penerima: item.recipient, jumlah: item.amount,
         keterangan: item.description, warna: '#8E2836', tanggal: item.distribution_date
       })) };
     },
@@ -331,13 +344,14 @@
     },
     donations: async function () {
       const items = await rows(requireClient().from('donation_submissions')
-        .select('id,donor_name,phone,item_description,estimated_quantity,notes,status,created_at')
+        .select('id,donor_name,phone,item_description,estimated_quantity,notes,status,created_at,created_by')
         .eq('event_id', await eventId())
         .order('created_at', { ascending: false }));
       return { items: items.map(item => {
         const createdAt = new Date(item.created_at);
         return {
           id: item.id,
+          createdBy: item.created_by,
           nama: item.donor_name,
           wa: item.phone,
           barang: item.item_description,
@@ -376,7 +390,8 @@
         recipient: input.recipient,
         amount: input.amount,
         description: input.description,
-        distribution_date: input.date || null
+        distribution_date: input.date || null,
+        created_by: await currentUserId()
       });
       if (error) throw new Error(error.message);
       return { ok: true };
@@ -393,20 +408,29 @@
       if (error) throw new Error(error.message);
       return { ok: true };
     },
+    updateUserUsername: async function (input) {
+      const { error } = await requireClient().rpc('update_staff_username', {
+        p_user_id: input.userId,
+        p_username: normalizeUsername(input.username)
+      });
+      if (error) throw new Error(error.message);
+      return { ok: true };
+    },
     addUser: async function (input) {
       return invoke('invite_user', {
         email: normalizeEmail(input.email),
+        username: normalizeUsername(input.username),
         role: input.role,
         redirectTo: inviteRedirect()
       });
     },
     sales: async function () {
       const items = await rows(requireClient().from('daily_sales')
-        .select('id,business_date,rupiah_amount,voucher_amount,qris_amount,total_amount,pit_stops!inner(code,event_id)')
+        .select('id,business_date,rupiah_amount,voucher_amount,qris_amount,total_amount,created_by,pit_stops!inner(code,event_id)')
         .eq('pit_stops.event_id', await eventId())
         .order('business_date').order('id'));
       return { items: items.map(item => ({
-        id: item.id, date: item.business_date, code: item.pit_stops.code,
+        id: item.id, createdBy: item.created_by, date: item.business_date, code: item.pit_stops.code,
         rupiah: Number(item.rupiah_amount), voucher: Number(item.voucher_amount),
         qris: Number(item.qris_amount), total: Number(item.total_amount)
       })) };
@@ -416,10 +440,10 @@
     },
     garap: async function () {
       const items = await rows(requireClient().from('garap_sessions')
-        .select('id,session_date,ps1_count,ps2_count,ps3_anak_count,ps3_seragam_count,ps3_cowok_count,ps3_religi_count,ps3_lainnya_count,ps4_count,ps5_count,box_ps4_count,total_count')
+        .select('id,session_date,ps1_count,ps2_count,ps3_anak_count,ps3_seragam_count,ps3_cowok_count,ps3_religi_count,ps3_lainnya_count,ps4_count,ps5_count,box_ps4_count,total_count,created_by')
         .eq('event_id', await eventId()).order('session_date'));
       return { items: items.map(item => ({
-        id: item.id, date: item.session_date, ps1: item.ps1_count, ps2: item.ps2_count,
+        id: item.id, createdBy: item.created_by, date: item.session_date, ps1: item.ps1_count, ps2: item.ps2_count,
         ps3Anak: item.ps3_anak_count, ps3Seragam: item.ps3_seragam_count,
         ps3Cowok: item.ps3_cowok_count, ps3Religi: item.ps3_religi_count,
         ps3Lainnya: item.ps3_lainnya_count, ps4: item.ps4_count, ps5: item.ps5_count,

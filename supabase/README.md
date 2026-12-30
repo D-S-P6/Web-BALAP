@@ -1,14 +1,16 @@
 # Supabase setup
 
-`schema.sql` creates the PostgreSQL tables, RLS policies, Admin-only deletion and role-management RPCs, the stock ledger, and only the event/Pit Stop structure needed by the app. It does not insert operational records. Do not run the MySQL `database.sql` file in Supabase.
+`schema.sql` creates the PostgreSQL tables, RLS policies, owner-aware deletion and staff-management RPCs, the stock ledger, and only the event/Pit Stop structure needed by the app. It does not insert operational records. Do not run the MySQL `database.sql` file in Supabase.
 
 ## Database
 
-Run all of the latest `schema.sql` in **Supabase → SQL Editor** before using the latest web app. This updates deletion policies and role-management RPCs and creates the stock-history ledger, yearly income records, public site settings, and donation submissions. If you ran it before the email-invitation changes, run the updated file again before deploying the Edge Function; it adds email profile fields and a protected one-time first-admin claim. It is designed to be rerun: policies and required event/Pit Stop structure use conflict handling. A fresh setup has no operational records and starts stock counts at zero; rerunning the schema does not delete existing operational data. Refresh Table Editor to verify `events`, `pit_stops`, `profiles`, `initial_admin_claims`, `daily_sales`, `garap_sessions`, `finance_transactions`, `news`, `stock_bags`, `stock_bag_entries`, `distributions`, `annual_income`, `site_settings`, and `donation_submissions`.
+Run all of the latest `schema.sql` in **Supabase → SQL Editor** before using the latest web app. This adds ownership fields, updates RLS policies and staff RPCs, and creates the stock-history ledger, yearly income records, public site settings, and donation submissions. It is designed to be rerun: policies and required event/Pit Stop structure use conflict handling. Existing operational rows are preserved; rows without a creator remain Admin-deletable only. A fresh setup has no operational records and starts stock counts at zero. Refresh Table Editor to verify `events`, `pit_stops`, `profiles`, `initial_admin_claims`, `daily_sales`, `garap_sessions`, `finance_transactions`, `news`, `stock_bags`, `stock_bag_entries`, `distributions`, `annual_income`, `site_settings`, and `donation_submissions`.
 
 Financial, stock, and distribution tables are readable only by active Admin/Panitia profiles. Public access to profile creation is intentionally not allowed.
 
-Visitors may submit a donation registration, but only active Admin/Panitia accounts can read registrations, and only Admin can delete them. Public site settings contain website content such as event details, Pit Stop descriptions, logistics donors, contacts, posko details, donation transfer information, and report signatory names. Admins edit these through the website. Do not store private credentials or service-role keys in site settings.
+Visitors may submit a donation registration, but only active Admin/Panitia accounts can read registrations. A Panitia account may delete its own authenticated registration; Admin can delete any registration. Public site settings contain website content such as event details, Pit Stop descriptions, logistics donors, contacts, posko details, donation transfer information, and report signatory names. Admins edit these through the website. Do not store private credentials or service-role keys in site settings.
+
+Admins assign a unique username during the first-admin setup and when inviting staff. Email remains the Supabase login/invitation address, but the staff list and stock history display usernames instead. Use **Pengaturan → Undang akun** to assign usernames to existing accounts. Operational entries record their creator: Panitia can delete their own entries, while Admin can delete any. Existing records without a `created_by` value cannot be reliably attributed and remain Admin-deletable only. Sales and garap records for an existing date cannot be overwritten by a different Panitia account.
 
 ## Web connection and email invitations
 
@@ -60,9 +62,9 @@ Before sending invitations, configure Supabase **Authentication → URL Configur
    ```
 
    Open `http://127.0.0.1:8011/` and keep the terminal open while testing. Press `Ctrl+C` to stop the server. If Python is unavailable, VS Code's Live Server extension is another option. Do not open `index.html` directly as `file://`.
-5. On first use, enter the first Admin's email and setup secret on the login page. The Admin must open the email and create a password before access becomes active. After the first invitation is created, the setup secret cannot be used again.
-6. After login, Admin can invite Panitia accounts under **Pengaturan → Undang akun** and assign their role.
+5. On first use, enter the first Admin's email, username, and setup secret on the login page. The Admin must open the email and create a password before access becomes active. After the first invitation is created, the setup secret cannot be used again.
+6. After login, Admin can invite accounts under **Pengaturan → Undang akun**, assigning an email, username, and role. Existing accounts without usernames can be assigned one in the same section.
 
 The service-role key is used only inside the Edge Function. Do not paste it into the web app or chat. The local preview mode remains separate and does not authenticate with Supabase.
 
-Only active Admin accounts can delete news, sales, garap sessions, financial transactions, distributions, and non-baseline stock additions. Deleting a stock addition also decrements its aggregate filled-bag count. Admins can update other users' roles from **Pengaturan**; the final active Admin cannot be demoted.
+Active Admins can delete any news, sales, garap sessions, financial transactions, distributions, donation registrations, and non-baseline stock additions. Panitia can delete only records created by their own account. Deleting a stock addition also decrements its aggregate filled-bag count. Admins can update other users' usernames and roles from **Pengaturan**; the final active Admin cannot be demoted.

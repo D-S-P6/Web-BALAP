@@ -26,6 +26,10 @@ function validEmail(value: unknown): value is string {
     /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
 }
 
+function validUsername(value: unknown): value is string {
+  return typeof value === "string" && /^[a-z0-9_-]{3,50}$/.test(value);
+}
+
 function constantTimeEqual(left: string, right: string): boolean {
   if (left.length !== right.length) return false;
   let mismatch = 0;
@@ -70,7 +74,12 @@ async function requireAdmin(request: Request) {
   return profile && profile.active && profile.role === "admin" ? profile : null;
 }
 
-async function sendInvite(email: string, role: "admin" | "panitia", redirectTo: string) {
+async function sendInvite(
+  email: string,
+  username: string,
+  role: "admin" | "panitia",
+  redirectTo: string,
+) {
   const { data: existing, error: lookupError } = await service
     .from("profiles")
     .select("user_id")
@@ -79,15 +88,24 @@ async function sendInvite(email: string, role: "admin" | "panitia", redirectTo: 
   if (lookupError) throw lookupError;
   if (existing) throw new Error("Email tersebut sudah memiliki akun BALAP.");
 
+  const { data: existingUsername, error: usernameError } = await service
+    .from("profiles")
+    .select("user_id")
+    .eq("username", username)
+    .maybeSingle();
+  if (usernameError) throw usernameError;
+  if (existingUsername) throw new Error("Username tersebut sudah digunakan.");
+
   const { data, error } = await service.auth.admin.inviteUserByEmail(email, {
     redirectTo,
-    data: { balap_role: role },
+    data: { balap_role: role, balap_username: username },
   });
   if (error) throw error;
 
   const { error: profileError } = await service.from("profiles").insert({
     user_id: data.user.id,
     email,
+    username,
     role,
     active: false,
     invite_pending: true,
@@ -96,7 +114,7 @@ async function sendInvite(email: string, role: "admin" | "panitia", redirectTo: 
     console.error("Could not create BALAP profile for invited auth user", profileError.message);
     throw profileError;
   }
-  return { email, role };
+  return { username, role };
 }
 
 Deno.serve(async (request: Request) => {
@@ -138,8 +156,8 @@ Deno.serve(async (request: Request) => {
           !constantTimeEqual(body.setupSecret, setupSecret)) {
         return respond(403, { error: "Kunci pembuatan admin awal salah." });
       }
-      if (!validEmail(body.email) || !validRedirect(body.redirectTo)) {
-        return respond(422, { error: "Email atau alamat tautan undangan tidak valid." });
+      if (!validEmail(body.email) || !validUsername(body.username) || !validRedirect(body.redirectTo)) {
+        return respond(422, { error: "Email, username, atau alamat tautan undangan tidak valid." });
       }
       const email = body.email.trim().toLowerCase();
       const { data: claimed, error: claimError } = await service.rpc("claim_initial_admin", {
@@ -148,7 +166,7 @@ Deno.serve(async (request: Request) => {
       if (claimError) throw claimError;
       if (!claimed) return respond(409, { error: "Admin awal sudah diundang." });
       try {
-        const user = await sendInvite(email, "admin", body.redirectTo);
+        const user = await sendInvite(email, body.username, "admin", body.redirectTo);
         return respond(201, { ok: true, user });
       } catch (error) {
         const { error: releaseError } = await service.rpc("release_initial_admin_claim", {
@@ -188,13 +206,14 @@ Deno.serve(async (request: Request) => {
 
       if (body.action === "list_users") {
         const { data, error } = await service.from("profiles")
-          .select("user_id,email,role,active,invite_pending")
+          .select("user_id,email,username,role,active,invite_pending")
           .order("created_at");
         if (error) throw error;
         return respond(200, {
           items: data.map((item) => ({
             user_id: item.user_id,
             email: item.email,
+            username: item.username,
             peran: item.role,
             aktif: item.active,
             menunggu: item.invite_pending,
@@ -202,12 +221,13 @@ Deno.serve(async (request: Request) => {
         });
       }
 
-      if (!validEmail(body.email) || !validRedirect(body.redirectTo) ||
+      if (!validEmail(body.email) || !validUsername(body.username) || !validRedirect(body.redirectTo) ||
           !["admin", "panitia"].includes(String(body.role))) {
-        return respond(422, { error: "Email, peran, atau alamat undangan tidak valid." });
+        return respond(422, { error: "Email, username, peran, atau alamat undangan tidak valid." });
       }
       const user = await sendInvite(
         body.email.trim().toLowerCase(),
+        body.username,
         body.role as "admin" | "panitia",
         body.redirectTo,
       );
@@ -218,6 +238,9 @@ Deno.serve(async (request: Request) => {
   } catch (error) {
     console.error("staff-access request failed", error instanceof Error ? error.message : "unknown error");
     if (error instanceof Error && error.message.startsWith("Email tersebut")) {
+      return respond(409, { error: error.message });
+    }
+    if (error instanceof Error && error.message.startsWith("Username tersebut")) {
       return respond(409, { error: error.message });
     }
     return respond(500, { error: "Permintaan gagal diproses oleh Supabase." });

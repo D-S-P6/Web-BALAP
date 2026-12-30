@@ -68,7 +68,7 @@
   let sessionUserId = null;
   let setupRequired = false;
   let invitePending = false;
-  let pendingInviteEmail = '';
+  let pendingInviteUsername = '';
   const penjualanPS = k => serverSales
     ? sum(serverSales.filter(row => row.code === k).map(row => Number(row.total) || 0))
     : sum(D.pendapatanPS[k] || []);
@@ -98,7 +98,7 @@
       let saldo = 0;
       serverFinance.forEach(r => {
         saldo += r.income - r.expense;
-        rows.push({ id: r.id, source: r.source, tgl: r.date, ket: r.description, kat: r.category, masuk: r.income, keluar: r.expense, saldo });
+        rows.push({ id: r.id, source: r.source, createdBy: r.createdBy, tgl: r.date, ket: r.description, kat: r.category, masuk: r.income, keluar: r.expense, saldo });
       });
       return rows;
     }
@@ -178,7 +178,7 @@
 
   const beritaList = list => list.length ? '<div class="news">' + list.map(b =>
     '<article class="news-item"><div class="news-meta"><span class="pill ' + (b.label === 'Penting' ? 'r' : b.label === 'Pengumuman' ? 'y' : 'b') + '">' + esc(b.label) + '</span><span>' + esc(b.tanggal) + '</span></div><h3>' + esc(b.judul) + '</h3><p>' + esc(b.isi) + '</p>' +
-    (sessionRole === 'admin' && typeof b.id === 'string' ? '<div class="record-actions"><button class="btn ghost sm danger" data-action="delete-record" data-kind="news" data-id="' + esc(b.id) + '">Hapus berita</button></div>' : '') + '</article>').join('') + '</div>' : '<p class="empty">Belum ada berita.</p>';
+    (canDeleteRecord(b.createdBy) && typeof b.id === 'string' ? '<div class="record-actions"><button class="btn ghost sm danger" data-action="delete-record" data-kind="news" data-id="' + esc(b.id) + '">Hapus berita</button></div>' : '') + '</article>').join('') + '</div>' : '<p class="empty">Belum ada berita.</p>';
 
   const rankRows = (rows, max) => '<div class="rank">' + rows.map((r, i) =>
     '<div class="rank-row"><div class="rank-no' + (r.dark ? ' dark-text' : '') + '" style="--c:' + r.warna + '">' + (i + 1) + '</div><div class="rank-main"><strong>' + esc(r.judul) + '</strong><small>' + esc(r.ket) + '</small></div><div class="rank-val">' + rp(r.nilai) + '</div><div class="bar rank-bar" style="--c:' + r.warna + '"><i style="width:' + pct(r.nilai, max) + '%"></i></div></div>').join('') + '</div>';
@@ -405,6 +405,10 @@
   let role = 'pengunjung';
   let sessionRole = null;
   let localPreview = false;
+  const canDeleteRecord = createdBy => !localPreview && (
+    sessionRole === 'admin' ||
+    (sessionRole === 'panitia' && Boolean(sessionUserId) && createdBy === sessionUserId)
+  );
   let chatOpen = false;
   const canUseLocalPreview = () => location.protocol === 'file:' ||
     (['http:', 'https:'].indexOf(location.protocol) >= 0 &&
@@ -567,9 +571,10 @@
     getRole: () => role,
     getSessionRole: () => sessionRole,
     getSessionUserId: () => sessionUserId,
+    canDeleteRecord,
     isSetupRequired: () => setupRequired,
     isInvitePending: () => invitePending,
-    getPendingInviteEmail: () => pendingInviteEmail,
+    getPendingInviteUsername: () => pendingInviteUsername,
     canUseLocalPreview,
     isLocalPreview: () => localPreview,
     isFilePreview: () => location.protocol === 'file:',
@@ -656,8 +661,8 @@
   }
 
   async function deleteRecord(kind, id) {
-    if (sessionRole !== 'admin' || localPreview) {
-      toast('Hanya admin yang dapat menghapus data.');
+    if (!sessionRole || localPreview || (kind === 'annual-income' && sessionRole !== 'admin')) {
+      toast(kind === 'annual-income' ? 'Hanya admin yang dapat menghapus pendapatan tahunan.' : 'Akun ini tidak dapat menghapus data tersebut.');
       return;
     }
     const records = {
@@ -794,6 +799,17 @@
         renderView(false);
         toast('Peran pengguna berhasil diperbarui.');
       }).catch(error => toast(error.message));
+    } else if (act === 'user-username-save') {
+      if (sessionRole !== 'admin' || localPreview) { toast('Hanya admin yang dapat mengubah username.'); return; }
+      const row = a.closest('tr');
+      const input = row && row.querySelector('input[data-user-username]');
+      const userId = a.getAttribute('data-id');
+      if (!userId || !input || !input.value.trim()) { toast('Username wajib diisi.'); return; }
+      BALAPApi.updateUserUsername({ userId: userId, username: input.value.trim() }).then(async () => {
+        await loadRouteData('pengaturan');
+        renderView(false);
+        toast('Username pengguna berhasil diperbarui.');
+      }).catch(error => toast(error.message));
     } else if (act === 'local-preview') {
       enterLocalPreview();
     } else if (act === 'auth-toggle') {
@@ -872,6 +888,7 @@
         if (setupRequired) {
           await BALAPApi.setup({
             email: $('#loginEmail').value.trim(),
+            username: $('#loginUsername').value.trim(),
             setupSecret: $('#loginSetupSecret').value
           });
           setupRequired = false;
@@ -886,7 +903,7 @@
         sessionRole = result.user.role;
         sessionUserId = result.user.id;
         invitePending = false;
-        pendingInviteEmail = '';
+        pendingInviteUsername = '';
         setRole('panitia');
       } catch (error) {
         toast(error.message);
@@ -902,7 +919,7 @@
         sessionRole = result.user.role;
         sessionUserId = result.user.id;
         invitePending = false;
-        pendingInviteEmail = '';
+        pendingInviteUsername = '';
         setRole('panitia');
       } catch (error) {
         toast(error.message);
@@ -1204,6 +1221,7 @@
       try {
         await BALAPApi.addUser({
           email: $('#uEmail').value.trim(),
+          username: $('#uUsername').value.trim(),
           role: $('#uRole').value
         });
         await loadRouteData('pengaturan');
@@ -1240,7 +1258,7 @@
         const session = await BALAPApi.session();
         setupRequired = session.setup_required;
         invitePending = session.invite_pending;
-        pendingInviteEmail = invitePending && session.user ? session.user.email : '';
+        pendingInviteUsername = invitePending && session.user ? session.user.username : '';
         if (session.authenticated && session.user) {
           sessionRole = session.user.role;
           sessionUserId = session.user.id;

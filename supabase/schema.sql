@@ -20,10 +20,13 @@ create table if not exists public.profiles (
 );
 
 alter table public.profiles add column if not exists email text;
+alter table public.profiles add column if not exists username text;
 alter table public.profiles alter column username drop not null;
 alter table public.profiles add column if not exists invite_pending boolean not null default false;
 create unique index if not exists profiles_email_unique
   on public.profiles (email) where email is not null;
+create unique index if not exists profiles_username_unique
+  on public.profiles (lower(username)) where username is not null;
 
 create table if not exists public.initial_admin_claims (
   singleton boolean primary key default true check (singleton),
@@ -86,6 +89,7 @@ create table if not exists public.daily_sales (
   qris_amount bigint not null default 0 check (qris_amount >= 0),
   total_amount bigint generated always as
     (rupiah_amount + voucher_amount + qris_amount) stored,
+  created_by uuid references auth.users(id) on delete set null,
   created_at timestamptz not null default now(),
   unique (pit_stop_id, business_date)
 );
@@ -109,6 +113,7 @@ create table if not exists public.garap_sessions (
     ps3_cowok_count + ps3_religi_count + ps3_lainnya_count +
     ps4_count + ps5_count + box_ps4_count
   ) stored,
+  created_by uuid references auth.users(id) on delete set null,
   created_at timestamptz not null default now(),
   unique (event_id, session_date)
 );
@@ -124,6 +129,7 @@ create table if not exists public.finance_transactions (
   description text not null,
   amount bigint not null check (amount >= 0),
   direction text not null check (direction in ('masuk', 'keluar')),
+  created_by uuid references auth.users(id) on delete set null,
   created_at timestamptz not null default now(),
   unique (event_id, transaction_date, kind, description)
 );
@@ -134,6 +140,7 @@ create table if not exists public.news (
   label text not null default 'Info' check (label in ('Info', 'Pengumuman', 'Penting')),
   title text not null,
   content text not null,
+  created_by uuid references auth.users(id) on delete set null,
   published_at timestamptz not null default now(),
   created_at timestamptz not null default now(),
   unique (event_id, title)
@@ -151,6 +158,7 @@ create table if not exists public.stock_bag_entries (
   pit_stop_id uuid not null references public.pit_stops(id) on delete cascade,
   amount integer not null check (amount between 1 and 200),
   created_by uuid references auth.users(id) on delete set null,
+  actor_username text,
   actor_email text,
   is_baseline boolean not null default false,
   created_at timestamptz not null default now()
@@ -163,6 +171,7 @@ create table if not exists public.distributions (
   amount bigint not null check (amount >= 0),
   description text not null default '',
   distribution_date date,
+  created_by uuid references auth.users(id) on delete set null,
   created_at timestamptz not null default now()
 );
 
@@ -193,6 +202,25 @@ create table if not exists public.donation_submissions (
   created_by uuid references auth.users(id) on delete set null,
   created_at timestamptz not null default now()
 );
+
+alter table public.daily_sales
+  add column if not exists created_by uuid references auth.users(id) on delete set null;
+alter table public.garap_sessions
+  add column if not exists created_by uuid references auth.users(id) on delete set null;
+alter table public.finance_transactions
+  add column if not exists created_by uuid references auth.users(id) on delete set null;
+alter table public.news
+  add column if not exists created_by uuid references auth.users(id) on delete set null;
+alter table public.stock_bag_entries add column if not exists actor_username text;
+alter table public.distributions
+  add column if not exists created_by uuid references auth.users(id) on delete set null;
+
+update public.stock_bag_entries entries
+set actor_username = profiles.username
+from public.profiles profiles
+where entries.created_by = profiles.user_id
+  and entries.actor_username is null
+  and profiles.username is not null;
 
 create or replace function public.is_active_staff()
 returns boolean
@@ -266,6 +294,153 @@ begin
 end;
 $$;
 
+create or replace function public.update_staff_username(p_user_id uuid, p_username text)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  if not public.is_active_admin() then
+    raise exception 'Admin access required';
+  end if;
+  if p_username is null or lower(trim(p_username)) !~ '^[a-z0-9_-]{3,50}$' then
+    raise exception 'Username must be 3-50 lowercase letters, numbers, underscores, or hyphens';
+  end if;
+  if exists (
+    select 1 from public.profiles
+    where lower(username) = lower(trim(p_username)) and user_id <> p_user_id
+  ) then
+    raise exception 'Username tersebut sudah digunakan';
+  end if;
+  update public.profiles
+  set username = lower(trim(p_username))
+  where user_id = p_user_id;
+  if not found then
+    raise exception 'User profile not found';
+  end if;
+  update public.stock_bag_entries
+  set actor_username = lower(trim(p_username))
+  where created_by = p_user_id and actor_username is null;
+end;
+$$;
+
+create or replace function public.save_daily_sale(
+  p_pit_stop_id uuid,
+  p_business_date date,
+  p_rupiah_amount bigint,
+  p_voucher_amount bigint,
+  p_qris_amount bigint
+)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  existing public.daily_sales%rowtype;
+begin
+  if not public.is_active_staff() then
+    raise exception 'Staff access required';
+  end if;
+  if not exists (
+    select 1
+    from public.pit_stops ps
+    join public.events e on e.id = ps.event_id
+    where ps.id = p_pit_stop_id and e.code = 'BALAP-TEST-2026'
+  ) then
+    raise exception 'Pit Stop not found';
+  end if;
+  if p_rupiah_amount < 0 or p_voucher_amount < 0 or p_qris_amount < 0 then
+    raise exception 'Sales amounts cannot be negative';
+  end if;
+
+  select * into existing
+  from public.daily_sales
+  where pit_stop_id = p_pit_stop_id and business_date = p_business_date
+  for update;
+  if found then
+    if existing.created_by is distinct from auth.uid() and not public.is_active_admin() then
+      raise exception 'This sales record belongs to another staff member';
+    end if;
+    update public.daily_sales
+    set rupiah_amount = p_rupiah_amount,
+        voucher_amount = p_voucher_amount,
+        qris_amount = p_qris_amount
+    where id = existing.id;
+  else
+    insert into public.daily_sales
+      (pit_stop_id, business_date, rupiah_amount, voucher_amount, qris_amount, created_by)
+    values
+      (p_pit_stop_id, p_business_date, p_rupiah_amount, p_voucher_amount, p_qris_amount, auth.uid());
+  end if;
+end;
+$$;
+
+create or replace function public.save_garap_session(
+  p_session_date date,
+  p_ps1_count integer,
+  p_ps2_count integer,
+  p_ps3_anak_count integer,
+  p_ps3_seragam_count integer,
+  p_ps3_cowok_count integer,
+  p_ps3_religi_count integer,
+  p_ps3_lainnya_count integer,
+  p_ps4_count integer,
+  p_ps5_count integer,
+  p_box_ps4_count integer
+)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  target_event uuid;
+  existing public.garap_sessions%rowtype;
+begin
+  if not public.is_active_staff() then
+    raise exception 'Staff access required';
+  end if;
+  select id into target_event from public.events where code = 'BALAP-TEST-2026';
+  if target_event is null then
+    raise exception 'BALAP event not found';
+  end if;
+
+  select * into existing
+  from public.garap_sessions
+  where event_id = target_event and session_date = p_session_date
+  for update;
+  if found then
+    if existing.created_by is distinct from auth.uid() and not public.is_active_admin() then
+      raise exception 'This garap record belongs to another staff member';
+    end if;
+    update public.garap_sessions
+    set ps1_count = p_ps1_count,
+        ps2_count = p_ps2_count,
+        ps3_anak_count = p_ps3_anak_count,
+        ps3_seragam_count = p_ps3_seragam_count,
+        ps3_cowok_count = p_ps3_cowok_count,
+        ps3_religi_count = p_ps3_religi_count,
+        ps3_lainnya_count = p_ps3_lainnya_count,
+        ps4_count = p_ps4_count,
+        ps5_count = p_ps5_count,
+        box_ps4_count = p_box_ps4_count
+    where id = existing.id;
+  else
+    insert into public.garap_sessions (
+      event_id, session_date, ps1_count, ps2_count, ps3_anak_count,
+      ps3_seragam_count, ps3_cowok_count, ps3_religi_count, ps3_lainnya_count,
+      ps4_count, ps5_count, box_ps4_count, created_by
+    ) values (
+      target_event, p_session_date, p_ps1_count, p_ps2_count, p_ps3_anak_count,
+      p_ps3_seragam_count, p_ps3_cowok_count, p_ps3_religi_count, p_ps3_lainnya_count,
+      p_ps4_count, p_ps5_count, p_box_ps4_count, auth.uid()
+    );
+  end if;
+end;
+$$;
+
 create or replace function public.add_stock_bags(p_code text, p_amount integer)
 returns void
 language plpgsql
@@ -299,9 +474,12 @@ begin
         updated_at = now();
 
   insert into public.stock_bag_entries
-    (pit_stop_id, amount, created_by, actor_email)
+    (pit_stop_id, amount, created_by, actor_username)
   values
-    (target_pit_stop, p_amount, auth.uid(), auth.jwt() ->> 'email');
+    (target_pit_stop, p_amount, auth.uid(), coalesce(
+      (select username from public.profiles where user_id = auth.uid()),
+      'Panitia'
+    ));
 end;
 $$;
 
@@ -315,8 +493,8 @@ declare
   entry public.stock_bag_entries%rowtype;
   current_incoming integer;
 begin
-  if not public.is_active_admin() then
-    raise exception 'Admin access required';
+  if not public.is_active_staff() then
+    raise exception 'Staff access required';
   end if;
 
   select * into entry
@@ -325,6 +503,9 @@ begin
   for update;
   if not found then
     raise exception 'Stock entry not found';
+  end if;
+  if not public.is_active_admin() and entry.created_by is distinct from auth.uid() then
+    raise exception 'This stock entry belongs to another staff member';
   end if;
   if entry.is_baseline then
     raise exception 'Initial stock balance cannot be deleted';
@@ -350,11 +531,17 @@ $$;
 revoke all on function public.is_active_staff() from public;
 revoke all on function public.is_active_admin() from public;
 revoke all on function public.update_staff_role(uuid, text) from public, anon, authenticated;
+revoke all on function public.update_staff_username(uuid, text) from public, anon, authenticated;
+revoke all on function public.save_daily_sale(uuid, date, bigint, bigint, bigint) from public, anon, authenticated;
+revoke all on function public.save_garap_session(date, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer) from public, anon, authenticated;
 revoke all on function public.add_stock_bags(text, integer) from public;
 revoke all on function public.delete_stock_bag_entry(uuid) from public, anon, authenticated;
 grant execute on function public.is_active_staff() to authenticated;
 grant execute on function public.is_active_admin() to authenticated;
 grant execute on function public.update_staff_role(uuid, text) to authenticated;
+grant execute on function public.update_staff_username(uuid, text) to authenticated;
+grant execute on function public.save_daily_sale(uuid, date, bigint, bigint, bigint) to authenticated;
+grant execute on function public.save_garap_session(date, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer) to authenticated;
 grant execute on function public.add_stock_bags(text, integer) to authenticated;
 grant execute on function public.delete_stock_bag_entry(uuid) to authenticated;
 
@@ -386,18 +573,22 @@ drop policy if exists "Staff can read news" on public.news;
 drop policy if exists "Staff can insert news" on public.news;
 drop policy if exists "Staff can update news" on public.news;
 drop policy if exists "Admins can delete news" on public.news;
+drop policy if exists "Owners and admins can delete news" on public.news;
 drop policy if exists "Staff can read sales" on public.daily_sales;
 drop policy if exists "Staff can insert sales" on public.daily_sales;
 drop policy if exists "Staff can update sales" on public.daily_sales;
 drop policy if exists "Admins can delete sales" on public.daily_sales;
+drop policy if exists "Owners and admins can delete sales" on public.daily_sales;
 drop policy if exists "Staff can read garap sessions" on public.garap_sessions;
 drop policy if exists "Staff can insert garap sessions" on public.garap_sessions;
 drop policy if exists "Staff can update garap sessions" on public.garap_sessions;
 drop policy if exists "Admins can delete garap sessions" on public.garap_sessions;
+drop policy if exists "Owners and admins can delete garap sessions" on public.garap_sessions;
 drop policy if exists "Staff can read finance" on public.finance_transactions;
 drop policy if exists "Staff can insert finance" on public.finance_transactions;
 drop policy if exists "Staff can update finance" on public.finance_transactions;
 drop policy if exists "Admins can delete finance" on public.finance_transactions;
+drop policy if exists "Owners and admins can delete finance" on public.finance_transactions;
 drop policy if exists "Staff can read stock" on public.stock_bags;
 drop policy if exists "Staff can update stock" on public.stock_bags;
 drop policy if exists "Staff can read stock history" on public.stock_bag_entries;
@@ -405,6 +596,7 @@ drop policy if exists "Staff can read distributions" on public.distributions;
 drop policy if exists "Staff can insert distributions" on public.distributions;
 drop policy if exists "Staff can update distributions" on public.distributions;
 drop policy if exists "Admins can delete distributions" on public.distributions;
+drop policy if exists "Owners and admins can delete distributions" on public.distributions;
 drop policy if exists "Staff can read annual income" on public.annual_income;
 drop policy if exists "Admins can insert annual income" on public.annual_income;
 drop policy if exists "Admins can update annual income" on public.annual_income;
@@ -415,6 +607,7 @@ drop policy if exists "Admins can update site settings" on public.site_settings;
 drop policy if exists "Public can submit donations" on public.donation_submissions;
 drop policy if exists "Staff can read donation submissions" on public.donation_submissions;
 drop policy if exists "Admins can delete donation submissions" on public.donation_submissions;
+drop policy if exists "Owners and admins can delete donation submissions" on public.donation_submissions;
 
 create policy "Public can read event summaries"
   on public.events for select to anon, authenticated using (true);
@@ -426,13 +619,14 @@ create policy "Staff can read news"
   on public.news for select to authenticated using (public.is_active_staff());
 create policy "Staff can insert news"
   on public.news for insert to authenticated
-  with check (public.is_active_staff());
+  with check (public.is_active_staff() and created_by = auth.uid());
 create policy "Staff can update news"
   on public.news for update to authenticated
-  using (public.is_active_staff()) with check (public.is_active_staff());
-create policy "Admins can delete news"
+  using (public.is_active_admin() or (public.is_active_staff() and created_by = auth.uid()))
+  with check (public.is_active_admin() or (public.is_active_staff() and created_by = auth.uid()));
+create policy "Owners and admins can delete news"
   on public.news for delete to authenticated
-  using (public.is_active_admin());
+  using (public.is_active_admin() or (public.is_active_staff() and created_by = auth.uid()));
 create policy "Users can read own profile and admins can read all"
   on public.profiles for select to authenticated
   using (user_id = auth.uid() or public.is_active_admin());
@@ -440,35 +634,38 @@ create policy "Staff can read sales"
   on public.daily_sales for select to authenticated using (public.is_active_staff());
 create policy "Staff can insert sales"
   on public.daily_sales for insert to authenticated
-  with check (public.is_active_staff());
+  with check (public.is_active_staff() and created_by = auth.uid());
 create policy "Staff can update sales"
   on public.daily_sales for update to authenticated
-  using (public.is_active_staff()) with check (public.is_active_staff());
-create policy "Admins can delete sales"
+  using (public.is_active_admin() or (public.is_active_staff() and created_by = auth.uid()))
+  with check (public.is_active_admin() or (public.is_active_staff() and created_by = auth.uid()));
+create policy "Owners and admins can delete sales"
   on public.daily_sales for delete to authenticated
-  using (public.is_active_admin());
+  using (public.is_active_admin() or (public.is_active_staff() and created_by = auth.uid()));
 create policy "Staff can read garap sessions"
   on public.garap_sessions for select to authenticated using (public.is_active_staff());
 create policy "Staff can insert garap sessions"
   on public.garap_sessions for insert to authenticated
-  with check (public.is_active_staff());
+  with check (public.is_active_staff() and created_by = auth.uid());
 create policy "Staff can update garap sessions"
   on public.garap_sessions for update to authenticated
-  using (public.is_active_staff()) with check (public.is_active_staff());
-create policy "Admins can delete garap sessions"
+  using (public.is_active_admin() or (public.is_active_staff() and created_by = auth.uid()))
+  with check (public.is_active_admin() or (public.is_active_staff() and created_by = auth.uid()));
+create policy "Owners and admins can delete garap sessions"
   on public.garap_sessions for delete to authenticated
-  using (public.is_active_admin());
+  using (public.is_active_admin() or (public.is_active_staff() and created_by = auth.uid()));
 create policy "Staff can read finance"
   on public.finance_transactions for select to authenticated using (public.is_active_staff());
 create policy "Staff can insert finance"
   on public.finance_transactions for insert to authenticated
-  with check (public.is_active_staff());
+  with check (public.is_active_staff() and created_by = auth.uid());
 create policy "Staff can update finance"
   on public.finance_transactions for update to authenticated
-  using (public.is_active_staff()) with check (public.is_active_staff());
-create policy "Admins can delete finance"
+  using (public.is_active_admin() or (public.is_active_staff() and created_by = auth.uid()))
+  with check (public.is_active_admin() or (public.is_active_staff() and created_by = auth.uid()));
+create policy "Owners and admins can delete finance"
   on public.finance_transactions for delete to authenticated
-  using (public.is_active_admin());
+  using (public.is_active_admin() or (public.is_active_staff() and created_by = auth.uid()));
 create policy "Staff can read stock"
   on public.stock_bags for select to authenticated using (public.is_active_staff());
 create policy "Staff can update stock"
@@ -480,13 +677,14 @@ create policy "Staff can read distributions"
   on public.distributions for select to authenticated using (public.is_active_staff());
 create policy "Staff can insert distributions"
   on public.distributions for insert to authenticated
-  with check (public.is_active_staff());
+  with check (public.is_active_staff() and created_by = auth.uid());
 create policy "Staff can update distributions"
   on public.distributions for update to authenticated
-  using (public.is_active_staff()) with check (public.is_active_staff());
-create policy "Admins can delete distributions"
+  using (public.is_active_admin() or (public.is_active_staff() and created_by = auth.uid()))
+  with check (public.is_active_admin() or (public.is_active_staff() and created_by = auth.uid()));
+create policy "Owners and admins can delete distributions"
   on public.distributions for delete to authenticated
-  using (public.is_active_admin());
+  using (public.is_active_admin() or (public.is_active_staff() and created_by = auth.uid()));
 create policy "Staff can read annual income"
   on public.annual_income for select to authenticated using (public.is_active_staff());
 create policy "Admins can insert annual income"
@@ -508,13 +706,19 @@ create policy "Admins can update site settings"
   using (public.is_active_admin()) with check (public.is_active_admin());
 create policy "Public can submit donations"
   on public.donation_submissions for insert to anon, authenticated
-  with check (event_id = (select id from public.events where code = 'BALAP-TEST-2026'));
+  with check (
+    event_id = (select id from public.events where code = 'BALAP-TEST-2026')
+    and (
+      (auth.uid() is null and created_by is null)
+      or (public.is_active_staff() and created_by = auth.uid())
+    )
+  );
 create policy "Staff can read donation submissions"
   on public.donation_submissions for select to authenticated
   using (public.is_active_staff());
-create policy "Admins can delete donation submissions"
+create policy "Owners and admins can delete donation submissions"
   on public.donation_submissions for delete to authenticated
-  using (public.is_active_admin());
+  using (public.is_active_admin() or (public.is_active_staff() and created_by = auth.uid()));
 
 grant select on public.events, public.pit_stops, public.news to anon, authenticated;
 grant select on public.profiles to authenticated;
@@ -522,7 +726,10 @@ grant select, insert, update, delete on
   public.daily_sales, public.garap_sessions, public.finance_transactions,
   public.distributions, public.news
 to authenticated;
-grant select on public.stock_bags, public.stock_bag_entries to authenticated;
+grant select on public.stock_bags to authenticated;
+revoke all on public.stock_bag_entries from public, anon, authenticated;
+grant select (id, pit_stop_id, amount, created_by, actor_username, is_baseline, created_at)
+  on public.stock_bag_entries to authenticated;
 grant select, insert, update, delete on public.annual_income to authenticated;
 grant select, insert, update on public.site_settings to authenticated;
 grant select, insert on public.donation_submissions to anon, authenticated;
