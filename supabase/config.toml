@@ -1,0 +1,2 @@
+[functions.staff-access]
+verify_jwt = false

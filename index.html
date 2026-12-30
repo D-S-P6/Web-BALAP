@@ -41,23 +41,30 @@
         </div>
       </header>
 
-      <div class="demo-note">Data contoh. Belum terhubung ke database.</div>
-      <main id="view" class="view"></main>
+      <main id="view" class="view">
+        <section class="card" role="status" aria-live="polite">
+          <p class="empty">Memuat BALAP...</p>
+        </section>
+      </main>
     </div>
   </div>
 
   <div id="chat"></div>
   <div id="toasts" class="toasts" aria-live="polite"></div>
 
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="supabase/config.js"></script>
   <script src="data.js"></script>
   <script src="js/pages/dashboard.js"></script>
   <script src="js/pages/beranda.js"></script>
   <script src="js/pages/berita.js"></script>
   <script src="js/pages/stok.js"></script>
   <script src="js/pages/pendapatan.js"></script>
+  <script src="js/pages/data-bazar.js"></script>
   <script src="js/pages/kas.js"></script>
   <script src="js/pages/penyaluran.js"></script>
   <script src="js/pages/pitstop.js"></script>
+  <script src="js/pages/logistik.js"></script>
   <script src="js/pages/posko.js"></script>
   <script src="js/pages/kontak.js"></script>
   <script src="js/pages/donasi.js"></script>
@@ -67,6 +74,8 @@
   <script src="js/pages/pengaturan.js"></script>
   <script src="js/pages/kegiatan.js"></script>
   <script src="js/pages/laporan.js"></script>
+  <script src="js/supabase-api.js"></script>
+  <script src="js/api.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

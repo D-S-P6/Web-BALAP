@@ -1,7 +1,4 @@
-﻿/* BALAP dashboard - logika tampilan.
-   Tanpa framework. Data dari js/data.js.
-   Perubahan yang dibuat di layar (tambah karung, tulis berita, chat)
-   hanya tersimpan di peramban ini. Nanti disambungkan ke database. */
+﻿/* BALAP dashboard - logika tampilan. */
 (function () {
   'use strict';
 
@@ -56,20 +53,55 @@
   /* ---------- Perhitungan data ---------- */
   const psKode = D.pitstops.map(p => p.kode);
   const psMap = Object.fromEntries(D.pitstops.map(p => [p.kode, p]));
-  const savedStock = store('balap_stok_data');
-  if (savedStock) Object.keys(savedStock).forEach(k => { if (D.karung[k]) D.karung[k] = savedStock[k]; });
-  const penjualanPS = k => sum(D.pendapatanPS[k]);
+  let serverNews = null;
+  let serverStock = null;
+  let serverStockLoadState = 'idle';
+  let serverStockHistory = null;
+  let serverFinance = null;
+  let serverDistributions = null;
+  let serverDonations = null;
+  let serverAnnualIncome = null;
+  let serverSiteSettings = null;
+  let serverUsers = null;
+  let serverSales = null;
+  let serverGarap = null;
+  let sessionUserId = null;
+  let setupRequired = false;
+  let invitePending = false;
+  let pendingInviteEmail = '';
+  const penjualanPS = k => serverSales
+    ? sum(serverSales.filter(row => row.code === k).map(row => Number(row.total) || 0))
+    : sum(D.pendapatanPS[k] || []);
   const totalPenjualan = () => sum(psKode.map(penjualanPS));
-  const totalPendapatan = () => totalPenjualan() + D.donasiQris + sum(financeLoad().masuk.map(x => Number(x.jumlah) || 0));
-  const totalOperasional = () => sum(D.operasional.map(o => o.jumlah)) + sum(financeLoad().keluar.map(x => Number(x.jumlah) || 0));
-  const totalPenyaluran = () => sum(D.penyaluran.map(p => p.jumlah)) + sum(financeLoad().penyaluran.map(x => Number(x.jumlah) || 0));
-  const totalKarung = () => sum(psKode.map(k => D.karung[k].masuk));
-  const totalTerbuka = () => sum(psKode.map(k => D.karung[k].terbuka));
-  const saldoKas = () => D.saldoAwal + totalPendapatan() - totalOperasional() - totalPenyaluran();
+  const totalPendapatan = () => serverFinance
+    ? sum(serverFinance.map(row => Number(row.income) || 0))
+    : totalPenjualan() + D.donasiQris;
+  const totalOperasional = () => serverFinance
+    ? sum(serverFinance.filter(row => row.category === 'operasional').map(row => Number(row.expense) || 0))
+    : sum(D.operasional.map(row => Number(row.jumlah) || 0));
+  const totalPenyaluran = () => serverDistributions
+    ? sum(serverDistributions.map(row => Number(row.amount) || 0))
+    : sum(D.penyaluran.map(row => Number(row.jumlah) || 0));
+  const totalKarung = () => serverStock
+    ? sum(serverStock.map(row => Number(row.incoming) || 0))
+    : sum(psKode.map(k => Number(D.karung[k] && D.karung[k].masuk) || 0));
+  const saldoKas = () => serverFinance
+    ? sum(serverFinance.map(r => r.income - r.expense)) - totalPenyaluran()
+    : D.saldoAwal + totalPendapatan() - totalOperasional() - totalPenyaluran();
 
   function buildKas() {
     const rows = [];
-    const add = (tgl, ket, kat, masuk, keluar) => rows.push({ tgl, ket, kat, masuk, keluar });
+    const add = (tgl, ket, kat, masuk, keluar) => {
+      if (Number(masuk) || Number(keluar)) rows.push({ tgl, ket, kat, masuk, keluar });
+    };
+    if (serverFinance) {
+      let saldo = 0;
+      serverFinance.forEach(r => {
+        saldo += r.income - r.expense;
+        rows.push({ id: r.id, source: r.source, tgl: r.date, ket: r.description, kat: r.category, masuk: r.income, keluar: r.expense, saldo });
+      });
+      return rows;
+    }
     add('Persiapan', 'Saldo kas dari tahun lalu', 'Saldo awal', D.saldoAwal, 0);
     D.operasional.filter(o => o.tgl === 'Persiapan').forEach(o => add(o.tgl, o.ket, 'Operasional', 0, o.jumlah));
     [0, 1].forEach(h => {
@@ -90,12 +122,12 @@
 
   /* ---------- Berita (bisa ditambah panitia) ---------- */
   function semuaBerita() {
-    const extra = store('balap_berita') || [];
-    return extra.concat(D.berita);
+    return serverNews || D.berita;
   }
 
   /* ---------- Grafik batang SVG ---------- */
   function niceMax(v) {
+    if (!Number.isFinite(v) || v <= 0) return 1;
     const p = Math.pow(10, Math.floor(Math.log10(v)));
     const n = v / p;
     const steps = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
@@ -137,12 +169,16 @@
   const statV = (label, value, color, note) =>
     '<div class="card stat v" style="--c:' + color + '"><div class="stat-value">' + value + '</div><div class="stat-label">' + label + '</div>' + (note ? '<div class="stat-note">' + note + '</div>' : '') + '</div>';
 
-  const bannerHtml = () =>
-    '<div class="banner" id="banner"><img src="' + esc(settingsLoad().banner || 'assets/images/banner/banner.jpg') + '" alt="Banner BALAP" onerror="this.parentElement.classList.add(\'empty\');this.remove()">' +
-    '<div class="banner-empty"><span>Bazar tahunan, 2 hari</span><strong>BALAP</strong><small>Letakkan gambar banner di assets/images/banner/banner.jpg</small></div></div>';
+  const bannerHtml = () => {
+    const banner = settingsLoad().banner;
+    return '<div class="banner' + (banner ? '' : ' empty') + '" id="banner">' +
+      (banner ? '<img src="' + esc(banner) + '" alt="Banner BALAP" onerror="this.parentElement.classList.add(\'empty\');this.remove()">' : '') +
+      '<div class="banner-empty"><strong>BALAP</strong><small>Banner belum diunggah.</small></div></div>';
+  };
 
-  const beritaList = list => '<div class="news">' + list.map(b =>
-    '<article class="news-item"><div class="news-meta"><span class="pill ' + (b.label === 'Penting' ? 'r' : b.label === 'Pengumuman' ? 'y' : 'b') + '">' + esc(b.label) + '</span><span>' + esc(b.tanggal) + '</span></div><h3>' + esc(b.judul) + '</h3><p>' + esc(b.isi) + '</p></article>').join('') + '</div>';
+  const beritaList = list => list.length ? '<div class="news">' + list.map(b =>
+    '<article class="news-item"><div class="news-meta"><span class="pill ' + (b.label === 'Penting' ? 'r' : b.label === 'Pengumuman' ? 'y' : 'b') + '">' + esc(b.label) + '</span><span>' + esc(b.tanggal) + '</span></div><h3>' + esc(b.judul) + '</h3><p>' + esc(b.isi) + '</p>' +
+    (sessionRole === 'admin' && typeof b.id === 'string' ? '<div class="record-actions"><button class="btn ghost sm danger" data-action="delete-record" data-kind="news" data-id="' + esc(b.id) + '">Hapus berita</button></div>' : '') + '</article>').join('') + '</div>' : '<p class="empty">Belum ada berita.</p>';
 
   const rankRows = (rows, max) => '<div class="rank">' + rows.map((r, i) =>
     '<div class="rank-row"><div class="rank-no' + (r.dark ? ' dark-text' : '') + '" style="--c:' + r.warna + '">' + (i + 1) + '</div><div class="rank-main"><strong>' + esc(r.judul) + '</strong><small>' + esc(r.ket) + '</small></div><div class="rank-val">' + rp(r.nilai) + '</div><div class="bar rank-bar" style="--c:' + r.warna + '"><i style="width:' + pct(r.nilai, max) + '%"></i></div></div>').join('') + '</div>';
@@ -181,7 +217,6 @@
   const STOCK_HISTORY_KEY = 'balap_stok_history';
   const DONATION_KEY = 'balap_donasi_barang';
   const ACTIVITY_KEY = 'balap_kegiatan';
-  const AUTH_KEY = 'balap_auth';
   const SETTINGS_KEY = 'balap_pengaturan';
   const FINANCE_KEY = 'balap_keuangan';
 
@@ -190,9 +225,20 @@
   const stockHistory = () => loadList(STOCK_HISTORY_KEY);
   const barangDonasi = () => loadList(DONATION_KEY);
   const activities = () => loadList(ACTIVITY_KEY);
-  const authLoad = () => store(AUTH_KEY);
-  const settingsLoad = () => store(SETTINGS_KEY) || {};
-  const financeLoad = () => store(FINANCE_KEY) || { masuk: [], keluar: [], penyaluran: [] };
+  const authLoad = () => null;
+  const settingsLoad = () => {
+    const local = store(SETTINGS_KEY) || {};
+    return Object.assign({ logo: local.logo, banner: local.banner, qris: local.qris }, serverSiteSettings || {});
+  };
+  const financeLoad = () => ({ masuk: [], keluar: [], penyaluran: [] });
+  async function saveSiteSettings(patch) {
+    if (sessionRole !== 'admin' || localPreview) throw new Error('Hanya admin yang dapat mengubah pengaturan website.');
+    if (typeof BALAPApi.saveSiteSettings !== 'function') throw new Error('Penyimpanan pengaturan membutuhkan koneksi Supabase.');
+    const updated = Object.assign({}, serverSiteSettings || {}, patch);
+    const result = await BALAPApi.saveSiteSettings(updated);
+    serverSiteSettings = result.settings || updated;
+    return serverSiteSettings;
+  }
   const imageFileToDataUrl = file => new Promise((resolve, reject) => {
     if (!file) { resolve(null); return; }
     if (!file.type.startsWith('image/')) { reject(new Error('File harus berupa gambar')); return; }
@@ -217,7 +263,6 @@
 
   /* ---------- Halaman modular ---------- */
   const PAGES = window.BALAPPages || {};
-  let stokFilter = 'Semua';
   let kasFilter = 'Semua';
   let lapPilih = 'kas';
 
@@ -242,35 +287,58 @@
       rtable(['Waktu', 'Keterangan', 'Kategori', 'Masuk', 'Keluar', 'Saldo'], k.map(r => [r.tgl, r.ket, r.kat, r.masuk ? rp(r.masuk) : '', r.keluar ? rp(r.keluar) : '', rp(r.saldo)]), 3);
   };
   const secPendapatan = () => {
-    const tahun = D.pendapatanTahunLalu.concat([{ tahun: D.tahunIni, total: totalPendapatan() }]);
-    const per = psKode.map(k => [k + ' (' + psMap[k].isi + ')', rp(D.pendapatanPS[k][0]), rp(D.pendapatanPS[k][1]), rp(penjualanPS(k))]);
-    per.push(bold(['Jumlah penjualan', rp(sum(psKode.map(k => D.pendapatanPS[k][0]))), rp(sum(psKode.map(k => D.pendapatanPS[k][1]))), rp(totalPenjualan())]));
-    return '<h3>Laporan Pendapatan</h3><h4>Pendapatan tahunan</h4>' + rtable(['Tahun', 'Pendapatan'], tahun.map(t => [String(t.tahun), rp(t.total)]), 1) +
-      '<h4>Pendapatan per Pit Stop tahun ' + D.tahunIni + '</h4>' + rtable(['Pit Stop', 'Hari 1', 'Hari 2', 'Total'], per, 1) +
-      '<p>Donasi QRIS: <b>' + rp(D.donasiQris) + '</b>. Total pendapatan: <b>' + rp(totalPendapatan()) + '</b>.</p>';
+    const tahun = serverAnnualIncome
+      ? serverAnnualIncome.map(item => ({ tahun: item.year, total: item.amount }))
+      : [];
+    const per = psKode.map(k => [k + (psMap[k].isi ? ' (' + psMap[k].isi + ')' : ''), rp(penjualanPS(k))]);
+    const donationIncome = serverFinance
+      ? sum(serverFinance.filter(row => row.category === 'donasi').map(row => Number(row.income) || 0))
+      : 0;
+    return '<h3>Laporan Pendapatan</h3><h4>Pendapatan tahunan</h4>' +
+      (tahun.length ? rtable(['Tahun', 'Pendapatan'], tahun.map(t => [String(t.tahun), rp(t.total)]), 1) : '<p>Belum ada data pendapatan tahunan.</p>') +
+      '<h4>Pendapatan per Pit Stop</h4>' +
+      (totalPenjualan() ? rtable(['Pit Stop', 'Total penjualan'], per, 1) : '<p>Belum ada data penjualan.</p>') +
+      '<p>Donasi tercatat: <b>' + rp(donationIncome) + '</b>. Total pendapatan: <b>' + rp(totalPendapatan()) + '</b>.</p>';
   };
   const secStok = () => {
-    const rows = psKode.map(k => [k + ' (' + psMap[k].isi + ')', String(D.karung[k].masuk), String(D.karung[k].terbuka), String(D.karung[k].masuk - D.karung[k].terbuka)]);
-    rows.push(bold(['Jumlah', String(totalKarung()), String(totalTerbuka()), String(totalKarung() - totalTerbuka())]));
-    return '<h3>Laporan Stok Karung</h3><p>Stok dihitung per karung, bukan per barang. Setiap karung diberi nama Pit Stop.</p>' + rtable(['Pit Stop', 'Karung masuk', 'Sudah dibuka', 'Belum dibuka'], rows, 1);
+    const rows = (serverStock || []).filter(item => item.incoming > 0)
+      .map(item => [item.code, String(item.incoming)]);
+    if (!serverStock) {
+      psKode.forEach(k => {
+        const amount = Number(D.karung[k] && D.karung[k].masuk) || 0;
+        if (amount > 0) rows.push([k, String(amount)]);
+      });
+    }
+    return '<h3>Laporan Stok Karung</h3><p>Jumlah yang dicatat adalah karung Pit Stop yang sudah terisi dan dihitung.</p>' +
+      (rows.length ? rtable(['Pit Stop', 'Karung terisi'], rows, 1) : '<p>Belum ada data stok karung.</p>');
   };
   const secPenyaluran = () => {
     const pend = totalPendapatan(), ops = totalOperasional(), sal = totalPenyaluran(), sisa = pend - ops - sal;
+    const distributions = serverDistributions || [];
+    const expenses = serverFinance
+      ? serverFinance.filter(row => row.category === 'operasional' && row.expense > 0)
+      : [];
     return '<h3>Laporan Penyaluran Dana</h3>' +
       rtable(['Pembagian dana', 'Jumlah', 'Persen'], [['Disalurkan', rp(sal), pct(sal, pend) + '%'], ['Biaya kegiatan', rp(ops), pct(ops, pend) + '%'], ['Sisa ke kas', rp(sisa), (100 - pct(sal, pend) - pct(ops, pend)) + '%'], bold(['Total pendapatan', rp(pend), '100%'])], 1) +
-      '<h4>Penerima dana</h4>' + rtable(['Penerima', 'Keterangan', 'Jumlah'], D.penyaluran.map(p => [p.penerima, p.ket, rp(p.jumlah)]), 2) +
-      '<h4>Biaya kegiatan</h4>' + rtable(['Waktu', 'Keterangan', 'Jumlah'], D.operasional.map(o => [o.tgl, o.ket, rp(o.jumlah)]), 2);
+      '<h4>Penerima dana</h4>' + (distributions.length
+        ? rtable(['Penerima', 'Keterangan', 'Jumlah'], distributions.map(p => [p.recipient, p.description, rp(p.amount)]), 2)
+        : '<p>Belum ada data penyaluran.</p>') +
+      '<h4>Biaya kegiatan</h4>' + (expenses.length
+        ? rtable(['Waktu', 'Keterangan', 'Jumlah'], expenses.map(row => [row.date, row.description, rp(row.expense)]), 2)
+        : '<p>Belum ada data biaya kegiatan.</p>');
   };
   function laporanHtml(r, logo) {
     const judul = LAP.filter(l => l[0] === r)[0][1];
     const parts = r === 'lengkap' ? [secKas, secPendapatan, secStok, secPenyaluran] : [{ kas: secKas, pendapatan: secPendapatan, stok: secStok, penyaluran: secPenyaluran }[r]];
     const tgl = new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
-    const reportLogo = settingsLoad().logo || 'assets/images/logo.jpg';
+    const reportSettings = settingsLoad();
+    const reportLogo = reportSettings.logo || 'assets/images/logo.jpg';
+    const organization = reportSettings.organisasi || D.organisasi || 'BALAP';
+    const slogan = reportSettings.slogan || D.slogan;
     return '<div class="rpt"><div class="rpt-kop">' + (logo ? '<img class="rpt-logo" src="' + esc(reportLogo) + '" alt="" onerror="this.remove()">' : '') +
-      '<div><h1>BALAP</h1><p>Bazar Amal Layak Pakai</p><p>' + esc(D.organisasi) + ' - ' + esc(D.slogan) + '</p></div></div><hr style="border:0;border-top:2px solid #000">' +
+      '<div><h1>' + esc(organization) + '</h1><p>Bazar Amal Layak Pakai</p>' + (slogan ? '<p>' + esc(slogan) + '</p>' : '') + '</div></div><hr style="border:0;border-top:2px solid #000">' +
       '<h2>' + esc(judul) + ' ' + D.tahunIni + '</h2><p>Dicetak pada ' + tgl + '</p>' + parts.map(f => f()).join('') +
-      (D.dataContoh ? '<p><i>Catatan: angka pada laporan ini masih data contoh.</i></p>' : '') +
-      '<table style="width:100%;margin-top:32px;border:0"><tr><td style="border:0;text-align:center;width:50%">Bendahara<br><br><br><br>[NAMA BENDAHARA]</td><td style="border:0;text-align:center;width:50%">Ketua panitia<br><br><br><br>[NAMA KETUA PANITIA]</td></tr></table></div>';
+      '<table style="width:100%;margin-top:32px;border:0"><tr><td style="border:0;text-align:center;width:50%">Bendahara<br><br><br><br>' + esc(reportSettings.bendahara || '') + '</td><td style="border:0;text-align:center;width:50%">Ketua panitia<br><br><br><br>' + esc(reportSettings.ketuaPanitia || '') + '</td></tr></table></div>';
   }
   const lapNama = r => 'Laporan-' + r + '-BALAP-' + D.tahunIni;
   function cetakPDF(r) {
@@ -301,13 +369,13 @@
     panitia: [
       { g: 'Menu utama', items: [['dashboard', 'Dashboard', 'dashboard'], ['berita', 'Berita', 'news']] },
       { g: 'Manajemen', items: [['stok', 'Stok Karung', 'box'], ['donatur', 'Donasi Barang', 'heart'], ['pertanyaan', 'Pertanyaan', 'chat']] },
-      { g: 'Keuangan', items: [['pendapatan', 'Pendapatan', 'chart'], ['kas', 'Laporan Kas', 'wallet'], ['penyaluran', 'Penyaluran Dana', 'heart'], ['laporan', 'Unduh Laporan', 'file']] },
-      { g: 'Informasi', items: [['pitstop', 'Pit Stop', 'flag'], ['posko', 'Posko Barang', 'pin'], ['kontak', 'Kontak Person', 'phone'], ['donasi', 'Donasi QRIS', 'qr']] },
+      { g: 'Keuangan', items: [['pendapatan', 'Pendapatan', 'chart'], ['data-bazar', 'Rekap BALAP 15', 'file'], ['kas', 'Laporan Kas', 'wallet'], ['penyaluran', 'Penyaluran Dana', 'heart'], ['laporan', 'Unduh Laporan', 'file']] },
+      { g: 'Informasi', items: [['pitstop', 'Pit Stop', 'flag'], ['logistik', 'Donatur Logistik', 'box'], ['posko', 'Posko Barang', 'pin'], ['kontak', 'Kontak Person', 'phone'], ['donasi', 'Donasi QRIS', 'qr']] },
       { g: 'Sistem', items: [['kegiatan', 'Riwayat Kegiatan', 'trophy'], ['pengaturan', 'Pengaturan', 'user']] }
     ],
     pengunjung: [
       { g: 'Menu utama', items: [['beranda', 'Beranda', 'home']] },
-      { g: 'Informasi', items: [['pitstop', 'Pit Stop', 'flag'], ['posko', 'Kirim Barang', 'pin'], ['donasi', 'Donasi QRIS', 'qr'], ['kontak', 'Kontak Person', 'phone']] },
+      { g: 'Informasi', items: [['pitstop', 'Pit Stop', 'flag'], ['logistik', 'Donatur Logistik', 'box'], ['posko', 'Kirim Barang', 'pin'], ['donasi', 'Donasi QRIS', 'qr'], ['kontak', 'Kontak Person', 'phone']] },
       { g: 'Transparansi', items: [['penyaluran', 'Penyaluran Dana', 'heart']] }
     ]
   };
@@ -318,43 +386,203 @@
     stok: ['Stok Karung', 'Jumlah karung di setiap Pit Stop'],
     pertanyaan: ['Pertanyaan', 'Chat dari pengunjung'],
     pendapatan: ['Pendapatan', 'Tahunan dan per Pit Stop'],
+    'data-bazar': ['Rekap BALAP 15', 'Penjualan, garap karung, dan pertanggungjawaban'],
     kas: ['Laporan Kas', 'Uang masuk dan keluar BALAP'],
     penyaluran: ['Penyaluran Dana', 'Hasil bazar disalurkan ke mana'],
     laporan: ['Unduh Laporan', 'Simpan laporan sebagai PDF atau Word'],
     pitstop: ['Pit Stop', 'Lima tenda BALAP'],
+    logistik: ['Donatur Logistik', 'Daftar donasi logistik BALAP'],
     posko: ['Posko dan Kirim Barang', 'Barang dikirim ke mana dan hubungi siapa'],
     kontak: ['Kontak Person', 'Hubungi panitia'],
     donasi: ['Donasi QRIS', 'Bantu BALAP lewat donasi'],
     login: ['Login', 'Masuk ke dashboard internal'],
     donatur: ['Donasi Barang', 'Pendaftaran dan pengelolaan donatur'],
-    pengaturan: ['Pengaturan', 'Banner, QRIS, posko, dan kontak'],
+    pengaturan: ['Pengaturan', 'Informasi website dan akun panitia'],
     kegiatan: ['Riwayat Kegiatan', 'Data per tahun dan periode']
   };
 
   /* ---------- State dan router ---------- */
-  let role = authLoad() ? 'panitia' : 'pengunjung';
-  let sessionRole = authLoad() ? authLoad().role : null;
+  let role = 'pengunjung';
+  let sessionRole = null;
+  let localPreview = false;
   let chatOpen = false;
+  const canUseLocalPreview = () => location.protocol === 'file:' ||
+    (['http:', 'https:'].indexOf(location.protocol) >= 0 &&
+      ['localhost', '127.0.0.1', '::1', '[::1]'].indexOf(location.hostname) >= 0);
   const home = () => (role === 'panitia' ? 'dashboard' : 'beranda');
   const allowed = () => MENU[role].reduce((a, g) => a.concat(g.items.map(i => i[0])), []).concat(role === 'pengunjung' ? ['login'] : []);
+  const staffRoutes = MENU.panitia.reduce((a, g) => a.concat(g.items.map(i => i[0])), []);
   const route = () => {
     const r = (location.hash || '').replace(/^#\/?/, '');
-    return allowed().indexOf(r) >= 0 ? r : home();
+    if (allowed().indexOf(r) >= 0) return r;
+    return role === 'pengunjung' && staffRoutes.indexOf(r) >= 0 ? 'login' : home();
   };
+
+  async function loadRouteData(currentRoute) {
+    if (localPreview) return;
+    if (['dashboard', 'beranda', 'pitstop', 'logistik', 'posko', 'kontak', 'donasi', 'laporan', 'pengaturan'].indexOf(currentRoute) >= 0 &&
+        typeof BALAPApi.siteSettings === 'function') {
+      const settings = await BALAPApi.siteSettings();
+      serverSiteSettings = settings.settings || {};
+    }
+    if (currentRoute === 'dashboard') {
+      const results = await Promise.all([
+        BALAPApi.news(), BALAPApi.stock(), BALAPApi.sales(),
+        BALAPApi.finance(), BALAPApi.distributions()
+      ]);
+      serverNews = results[0].items.map(item => ({
+        id: item.id,
+        label: item.label || 'Info',
+        judul: item.judul,
+        isi: item.isi,
+        tanggal: item.tanggal ? new Date(String(item.tanggal).replace(' ', 'T')).toLocaleDateString('id-ID') : ''
+      }));
+      serverStock = results[1].items.map(item => ({
+        id: item.id, code: item.kode, name: item.nama, category: item.isi || '',
+        color: item.warna || '#8E2836', incoming: Number(item.jumlah_masuk)
+      }));
+      serverSales = results[2].items;
+      serverFinance = results[3].items;
+      serverDistributions = results[4].items.map(item => ({
+        id: item.id, recipient: item.penerima, amount: Number(item.jumlah),
+        description: item.keterangan || '', color: item.warna || '#8E2836',
+        date: item.tanggal || ''
+      }));
+    } else if (currentRoute === 'berita' || currentRoute === 'beranda') {
+      const result = await BALAPApi.news();
+      serverNews = result.items.map(item => ({
+        id: item.id,
+        label: item.label || 'Info',
+        judul: item.judul,
+        isi: item.isi,
+        tanggal: item.tanggal ? new Date(String(item.tanggal).replace(' ', 'T')).toLocaleDateString('id-ID') : ''
+      }));
+    } else if (currentRoute === 'stok') {
+      serverStockLoadState = 'loading';
+      let result;
+      try {
+        result = await BALAPApi.stock();
+      } catch (error) {
+        serverStockLoadState = 'error';
+        throw error;
+      }
+      serverStock = result.items.map(item => ({
+        id: item.id,
+        code: item.kode,
+        name: item.nama,
+        category: item.isi || '',
+        color: item.warna || '#8E2836',
+        incoming: Number(item.jumlah_masuk),
+      }));
+      serverStockLoadState = 'loaded';
+      serverStockHistory = null;
+      if (typeof BALAPApi.stockHistory === 'function') {
+        try {
+          const history = await BALAPApi.stockHistory();
+          serverStockHistory = history.items;
+        } catch (error) {
+          serverStockHistory = [];
+          throw error;
+        }
+      }
+      const garap = await BALAPApi.garap();
+      serverGarap = garap.items;
+    } else if (currentRoute === 'kas') {
+      const result = await BALAPApi.finance();
+      serverFinance = result.items;
+    } else if (currentRoute === 'data-bazar') {
+      const results = await Promise.all([
+        BALAPApi.sales(),
+        BALAPApi.garap(),
+        BALAPApi.finance()
+      ]);
+      serverSales = results[0].items;
+      serverGarap = results[1].items;
+      serverFinance = results[2].items;
+    } else if (currentRoute === 'penyaluran') {
+      const results = await Promise.all([BALAPApi.distributions(), BALAPApi.finance()]);
+      serverDistributions = results[0].items.map(item => ({
+        id: item.id,
+        recipient: item.penerima,
+        amount: Number(item.jumlah),
+        description: item.keterangan || '',
+        color: item.warna || '#8E2836',
+        date: item.tanggal || ''
+      }));
+      serverFinance = results[1].items;
+    } else if (currentRoute === 'pendapatan' || currentRoute === 'laporan') {
+      const results = await Promise.all([
+        BALAPApi.annualIncome(), BALAPApi.sales(),
+        BALAPApi.finance(), BALAPApi.stock(), BALAPApi.distributions()
+      ]);
+      serverAnnualIncome = results[0].items;
+      serverSales = results[1].items;
+      serverFinance = results[2].items;
+      serverStock = results[3].items.map(item => ({
+        id: item.id, code: item.kode, name: item.nama, category: item.isi || '',
+        color: item.warna || '#8E2836', incoming: Number(item.jumlah_masuk)
+      }));
+      serverDistributions = results[4].items.map(item => ({
+        id: item.id, recipient: item.penerima, amount: Number(item.jumlah),
+        description: item.keterangan || '', color: item.warna || '#8E2836',
+        date: item.tanggal || ''
+      }));
+    } else if ((currentRoute === 'donatur' || currentRoute === 'donasi') && sessionRole) {
+      const result = await BALAPApi.donations();
+      serverDonations = result.items;
+    } else if (currentRoute === 'pengaturan' && sessionRole === 'admin') {
+      const result = await BALAPApi.users();
+      serverUsers = result.items;
+    }
+  }
+
+  let routeRenderGeneration = 0;
+  async function renderRoute(scroll) {
+    const generation = ++routeRenderGeneration;
+    const currentRoute = route();
+    if (currentRoute === 'stok' && !localPreview) serverStockLoadState = 'loading';
+    renderChrome();
+    renderView(scroll, currentRoute);
+    renderChat();
+    try {
+      await loadRouteData(currentRoute);
+    } catch (error) {
+      if (generation !== routeRenderGeneration || route() !== currentRoute) return;
+      toast(error.message);
+    }
+    if (generation !== routeRenderGeneration || route() !== currentRoute) return;
+    renderView(false, currentRoute);
+    renderChat();
+  }
 
   window.BALAPApp = {
     D, $, esc, rp, sum, pct, ic, psKode, psMap,
     penjualanPS, totalPenjualan, totalPendapatan, totalOperasional,
-    totalPenyaluran, totalKarung, totalTerbuka, saldoKas, buildKas,
+    totalPenyaluran, totalKarung, saldoKas, buildKas,
     stat, statV, bannerHtml, beritaList, rankRows, psRows, barChart, legend,
     chatLoad, chatSave, unread, chatRead, chatAdd, msgHtml,
     loadList, saveList, stockHistory, barangDonasi, activities, authLoad,
-    settingsLoad, financeLoad, semuaBerita,
+    settingsLoad, saveSiteSettings, financeLoad, semuaBerita,
     store, toast, imageFileToDataUrl, applySiteImages,
     getRole: () => role,
     getSessionRole: () => sessionRole,
-    getStokFilter: () => stokFilter,
-    setStokFilter: value => { stokFilter = value; },
+    getSessionUserId: () => sessionUserId,
+    isSetupRequired: () => setupRequired,
+    isInvitePending: () => invitePending,
+    getPendingInviteEmail: () => pendingInviteEmail,
+    canUseLocalPreview,
+    isLocalPreview: () => localPreview,
+    isFilePreview: () => location.protocol === 'file:',
+    getServerStock: () => serverStock,
+    getServerStockLoadState: () => serverStockLoadState,
+    getServerStockHistory: () => serverStockHistory,
+    getServerFinance: () => serverFinance,
+    getServerDistributions: () => serverDistributions,
+    getServerDonations: () => serverDonations,
+    getServerAnnualIncome: () => serverAnnualIncome,
+    getServerUsers: () => serverUsers,
+    getServerSales: () => serverSales,
+    getServerGarap: () => serverGarap,
     getKasFilter: () => kasFilter,
     setKasFilter: value => { kasFilter = value; },
     getLapPilih: () => lapPilih,
@@ -374,7 +602,9 @@
         '<a class="nav-item' + (i[0] === r ? ' active' : '') + '" href="#/' + i[0] + '"' + (i[0] === r ? ' aria-current="page"' : '') + '>' + ic(i[2]) + '<span>' + i[1] + '</span>' + (i[0] === 'pertanyaan' && n ? '<span class="badge">' + n + '</span>' : '') + '</a>').join('')).join('');
     $('#pageTitle').textContent = TITLES[r][0];
     $('#pageSub').textContent = TITLES[r][1];
-    $('#rolePill').textContent = role === 'panitia' ? (sessionRole === 'admin' ? 'Admin (akses penuh)' : 'Panitia') : 'Pengunjung';
+    $('#rolePill').textContent = role === 'panitia'
+      ? (localPreview ? 'Pratinjau Panitia (lokal)' : (sessionRole === 'admin' ? 'Admin (akses penuh)' : 'Panitia'))
+      : 'Pengunjung';
     if ($('#authButton')) $('#authButton').textContent = role === 'panitia' ? 'Keluar' : 'Masuk panitia';
     $('#menuBtn').innerHTML = ic('menu');
     $('#bell').innerHTML = ic('bell') + (n ? '<span class="badge">' + n + '</span>' : '');
@@ -384,8 +614,8 @@
     if (du) du.textContent = unread('panitia');
   }
 
-  function renderView(scroll) {
-    const r = route();
+  function renderView(scroll, pageRoute) {
+    const r = pageRoute || route();
     $('#view').innerHTML = PAGES[r]();
     if (r === 'pertanyaan') { chatRead('panitia'); renderChrome(); const t = $('#thread'); if (t) t.scrollTop = t.scrollHeight; }
     if (scroll) window.scrollTo(0, 0);
@@ -425,12 +655,67 @@
     setTimeout(() => el.remove(), 5000);
   }
 
+  async function deleteRecord(kind, id) {
+    if (sessionRole !== 'admin' || localPreview) {
+      toast('Hanya admin yang dapat menghapus data.');
+      return;
+    }
+    const records = {
+      news: { label: 'berita', refresh: 'berita', remove: BALAPApi.deleteNews },
+      stock: { label: 'catatan penambahan stok dan jumlah karungnya', refresh: 'stok', remove: BALAPApi.deleteStockEntry },
+      distribution: { label: 'penyaluran dana', refresh: 'penyaluran', remove: BALAPApi.deleteDistribution },
+      sale: { label: 'rekap penjualan', refresh: 'data-bazar', remove: BALAPApi.deleteSale },
+      garap: { label: 'rekap garap', refresh: 'data-bazar', remove: BALAPApi.deleteGarap },
+      finance: { label: 'transaksi keuangan', refresh: 'data-bazar', remove: BALAPApi.deleteFinance },
+      donation: { label: 'pendaftaran donasi barang', refresh: 'current', remove: BALAPApi.deleteDonation },
+      'annual-income': { label: 'pendapatan tahunan', refresh: 'pendapatan', remove: BALAPApi.deleteAnnualIncome }
+    };
+    const record = records[kind];
+    if (!record || !id) {
+      toast('Data yang akan dihapus tidak valid.');
+      return;
+    }
+    if (!window.confirm('Hapus ' + record.label + '? Tindakan ini tidak dapat dibatalkan.')) return;
+    try {
+      await record.remove(kind === 'annual-income' ? Number(id) : id);
+    } catch (error) {
+      toast(error.message);
+      return;
+    }
+    try {
+      await loadRouteData(record.refresh === 'current' ? route() : record.refresh);
+      renderView(false);
+      renderChrome();
+      toast('Data berhasil dihapus.');
+    } catch (error) {
+      renderView(false);
+      renderChrome();
+      toast('Data sudah terhapus, tetapi daftar gagal diperbarui: ' + error.message);
+    }
+  }
+
   function setRole(r) {
     role = r;
     chatOpen = false;
     const target = '#/' + home();
-    if (location.hash !== target) location.hash = target; else render(true);
+    if (location.hash !== target) location.hash = target; else renderRoute(true);
     if (r === 'panitia' && unread('panitia')) toast(unread('panitia') + ' pertanyaan baru dari pengunjung');
+  }
+
+  function enterLocalPreview() {
+    if (!canUseLocalPreview()) {
+      toast('Mode pratinjau hanya tersedia di file lokal atau localhost.');
+      return;
+    }
+    localPreview = true;
+    sessionRole = 'panitia';
+    sessionUserId = null;
+    serverStock = null;
+    serverStockHistory = null;
+    serverStockLoadState = 'idle';
+    setupRequired = false;
+    setRole('panitia');
+    toast('Pratinjau lokal aktif. Perubahan yang memerlukan server tidak akan disimpan.');
   }
 
   /* ---------- Event ---------- */
@@ -440,11 +725,91 @@
     const a = e.target.closest('[data-action]');
     if (!a) { if (e.target.closest('.nav-item')) $('.app').classList.remove('nav-open'); return; }
     const act = a.getAttribute('data-action');
-    if (act === 'auth-toggle') {
+    if (act === 'delete-record') {
+      deleteRecord(a.getAttribute('data-kind'), a.getAttribute('data-id'));
+    } else if (act === 'clear-site-image') {
+      if (sessionRole !== 'admin' || localPreview) { toast('Hanya admin yang dapat mengubah gambar website.'); return; }
+      const key = a.getAttribute('data-image');
+      const ids = { Logo: 'logo', Banner: 'banner', Qris: 'qris' };
+      if (!ids[key]) { toast('Gambar tidak dikenal.'); return; }
+      const field = document.getElementById('s' + key);
+      const file = document.getElementById('s' + key + 'File');
+      const preview = document.getElementById(ids[key] + 'Preview');
+      if (field) field.value = '';
+      if (file) file.value = '';
+      if (preview) { preview.removeAttribute('src'); preview.hidden = true; }
+    } else if (act === 'logistik-add-row') {
+      if (sessionRole !== 'admin' || localPreview) { toast('Hanya admin yang dapat mengubah donatur logistik.'); return; }
+      const body = document.getElementById('logistikRows');
+      if (!body) { toast('Tabel donatur logistik tidak ditemukan.'); return; }
+      const row = document.createElement('tr');
+      row.setAttribute('data-logistics-row', '');
+      row.innerHTML = '<td><input aria-label="Hari" data-field="hari" maxlength="100"></td>' +
+        '<td><input aria-label="Tanggal" data-field="tanggal" maxlength="150"></td>' +
+        '<td><input aria-label="Kategori" data-field="kategori" maxlength="100"></td>' +
+        '<td><input aria-label="Logistik" data-field="barang" maxlength="300"></td>' +
+        '<td><input aria-label="Donatur" data-field="donatur" maxlength="200"></td>' +
+        '<td><button class="btn ghost sm danger" type="button" data-action="logistik-remove-row">Hapus</button></td>';
+      body.appendChild(row);
+      row.querySelector('input').focus();
+    } else if (act === 'logistik-remove-row') {
+      if (sessionRole !== 'admin' || localPreview) { toast('Hanya admin yang dapat mengubah donatur logistik.'); return; }
+      const row = a.closest('[data-logistics-row]');
+      if (row) row.remove();
+    } else if (act === 'delete-contact') {
+      if (sessionRole !== 'admin' || localPreview) { toast('Hanya admin yang dapat mengubah kontak person.'); return; }
+      if (!window.confirm('Hapus kontak person ini?')) return;
+      const contactId = a.getAttribute('data-id');
+      const contacts = (settingsLoad().contacts || D.kontak).map((item, index) =>
+        Object.assign({ id: 'contact-' + index }, item));
+      saveSiteSettings({ contacts: contacts.filter(item => item.id !== contactId) }).then(() => {
+        renderView(false);
+        toast('Kontak person berhasil dihapus.');
+      }).catch(error => toast(error.message));
+    } else if (act === 'edit-garap') {
+      if (sessionRole !== 'admin' || localPreview) { toast('Hanya admin yang dapat mengubah rekap stok.'); return; }
+      const selected = (serverGarap || []).find(item => item.id === a.getAttribute('data-id'));
+      if (!selected) { toast('Rekap garap tidak ditemukan.'); return; }
+      const values = {
+        date: selected.date, ps1: selected.ps1, ps2: selected.ps2,
+        ps3Anak: selected.ps3Anak, ps3Seragam: selected.ps3Seragam,
+        ps3Cowok: selected.ps3Cowok, ps3Religi: selected.ps3Religi,
+        ps3Lainnya: selected.ps3Lainnya, ps4: selected.ps4, ps5: selected.ps5,
+        boxPs4: selected.boxPs4
+      };
+      Object.keys(values).forEach(key => {
+        const input = document.querySelector('#stockGarapForm [name="' + key + '"]');
+        if (input) input.value = values[key];
+      });
+      $('#stockGarapForm').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    } else if (act === 'user-role-save') {
+      if (sessionRole !== 'admin' || localPreview) { toast('Hanya admin yang dapat mengubah peran.'); return; }
+      const row = a.closest('tr');
+      const select = row && row.querySelector('select[data-user-role]');
+      const userId = a.getAttribute('data-id');
+      if (!userId || !select) { toast('Data pengguna tidak valid.'); return; }
+      if (!window.confirm('Simpan perubahan peran pengguna ini?')) return;
+      BALAPApi.updateUserRole({ userId: userId, role: select.value }).then(async () => {
+        await loadRouteData('pengaturan');
+        renderView(false);
+        toast('Peran pengguna berhasil diperbarui.');
+      }).catch(error => toast(error.message));
+    } else if (act === 'local-preview') {
+      enterLocalPreview();
+    } else if (act === 'auth-toggle') {
       if (role === 'panitia') {
-        store(AUTH_KEY, null);
-        sessionRole = null;
-        setRole('pengunjung');
+        if (localPreview) {
+          localPreview = false;
+          sessionRole = null;
+          sessionUserId = null;
+          setRole('pengunjung');
+        } else {
+          BALAPApi.logout().then(() => {
+            sessionRole = null;
+            sessionUserId = null;
+            setRole('pengunjung');
+          }).catch(error => toast(error.message));
+        }
       } else {
         location.hash = '#/login';
         if (route() === 'login') render(true);
@@ -463,10 +828,9 @@
     } else if (act === 'lap-pilih') { lapPilih = a.getAttribute('data-r'); renderView(false); }
     else if (act === 'lap-pdf') { cetakPDF(lapPilih); }
     else if (act === 'lap-doc') { unduhWord(lapPilih); }
-    else if (act === 'stok-filter') { stokFilter = a.getAttribute('data-f'); renderView(false); }
     else if (act === 'kas-filter') { kasFilter = a.getAttribute('data-f'); renderView(false); }
     else if (act === 'backup-data') {
-      const backup = { version: 1, exportedAt: new Date().toISOString(), pitstops: D.pitstops, karung: D.karung, stockHistory: stockHistory(), donations: barangDonasi(), activities: activities(), finance: financeLoad(), settings: settingsLoad(), chat: chatLoad() };
+      const backup = { version: 1, exportedAt: new Date().toISOString(), pitstops: D.pitstops, karung: D.karung, stockHistory: serverStockHistory || stockHistory(), donations: barangDonasi(), activities: activities(), finance: financeLoad(), settings: settingsLoad(), chat: chatLoad() };
       const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
@@ -486,7 +850,9 @@
     const file = input.files && input.files[0];
     if (!file) return;
     imageFileToDataUrl(file).then(dataUrl => {
-      document.getElementById(types[input.id][0]).src = dataUrl;
+      const preview = document.getElementById(types[input.id][0]);
+      preview.src = dataUrl;
+      preview.hidden = false;
       document.getElementById(types[input.id][1]).value = dataUrl;
     }).catch(err => {
       input.value = '';
@@ -497,14 +863,50 @@
   document.addEventListener('submit', async e => {
     const f = e.target;
     e.preventDefault();
+    if (localPreview && ['loginForm', 'invitePasswordForm', 'beritaForm', 'karungForm', 'financeForm', 'distributionForm', 'settingsForm', 'userForm', 'saleForm', 'garapForm', 'stockGarapForm', 'donasiBarangForm', 'annualIncomeForm', 'activityExpenseForm', 'poskoForm', 'contactAddForm', 'contactEditForm', 'reportSignatoriesForm', 'logistikForm'].indexOf(f.id) >= 0) {
+      toast('Mode pratinjau: perubahan ini tidak disimpan karena backend belum tersedia.');
+      return;
+    }
     if (f.id === 'loginForm') {
-      const user = $('#loginUser').value.trim().toLowerCase();
-      const pass = $('#loginPass').value;
-      const accounts = { admin: { pass: 'admin123', role: 'admin' }, panitia: { pass: 'panitia123', role: 'panitia' } };
-      if (!accounts[user] || accounts[user].pass !== pass) { toast('Nama pengguna atau kata sandi salah'); return; }
-      sessionRole = accounts[user].role;
-      store(AUTH_KEY, { user: user, role: sessionRole });
-      setRole('panitia');
+      try {
+        if (setupRequired) {
+          await BALAPApi.setup({
+            email: $('#loginEmail').value.trim(),
+            setupSecret: $('#loginSetupSecret').value
+          });
+          setupRequired = false;
+          renderView(false);
+          toast('Undangan admin terkirim. Buka email untuk mengaktifkan akun.');
+          return;
+        }
+        const result = await BALAPApi.login({
+          email: $('#loginEmail').value.trim(),
+          password: $('#loginPass').value
+        });
+        sessionRole = result.user.role;
+        sessionUserId = result.user.id;
+        invitePending = false;
+        pendingInviteEmail = '';
+        setRole('panitia');
+      } catch (error) {
+        toast(error.message);
+      }
+    } else if (f.id === 'invitePasswordForm') {
+      const password = $('#invitePassword').value;
+      if (password !== $('#invitePasswordConfirm').value) {
+        toast('Konfirmasi kata sandi tidak sama.');
+        return;
+      }
+      try {
+        const result = await BALAPApi.completeInvite(password);
+        sessionRole = result.user.role;
+        sessionUserId = result.user.id;
+        invitePending = false;
+        pendingInviteEmail = '';
+        setRole('panitia');
+      } catch (error) {
+        toast(error.message);
+      }
     } else if (f.id === 'chatForm') {
       const t = $('#cText').value.trim();
       if (!t) return;
@@ -519,29 +921,50 @@
       renderView(false);
       const i = $('#rText'); if (i) i.focus();
     } else if (f.id === 'beritaForm') {
-      const extra = store('balap_berita') || [];
-      extra.unshift({ id: Date.now(), label: $('#bLabel').value, judul: $('#bJudul').value.trim(), isi: $('#bIsi').value.trim(), tanggal: new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' }) });
-      store('balap_berita', extra);
-      renderView(false);
-      toast('Berita diterbitkan');
+      try {
+        await BALAPApi.addNews({ label: $('#bLabel').value, title: $('#bJudul').value.trim(), content: $('#bIsi').value.trim() });
+        await loadRouteData('berita');
+        f.reset();
+        renderView(false);
+        toast('Berita tersimpan ke database');
+      } catch (error) {
+        toast(error.message);
+      }
     } else if (f.id === 'karungForm') {
       const k = $('#kPS').value;
       const n = Math.max(1, Math.min(200, parseInt($('#kJml').value, 10) || 1));
-      D.karung[k].masuk += n;
-      store('balap_stok_data', D.karung);
-      const h = stockHistory();
-      h.push({ ps: k, jumlah: n, setelah: D.karung[k].masuk, waktu: new Date().toLocaleString('id-ID'), petugas: sessionRole || 'panitia' });
-      saveList(STOCK_HISTORY_KEY, h);
-      renderView(false);
-      renderChrome();
-      toast(n + ' karung ditambahkan ke ' + k);
+      try {
+        await BALAPApi.addStock({ code: k, amount: n });
+        await loadRouteData('stok');
+        if (!serverStockHistory) {
+          const stockItem = serverStock.find(item => item.code === k);
+          const h = stockHistory();
+          h.push({ ps: k, jumlah: n, setelah: stockItem ? stockItem.incoming : n, waktu: new Date().toLocaleString('id-ID'), petugas: sessionRole || 'panitia' });
+          saveList(STOCK_HISTORY_KEY, h);
+        }
+        f.reset();
+        renderView(false);
+        renderChrome();
+        toast(n + ' karung ditambahkan ke database');
+      } catch (error) {
+        toast(error.message);
+      }
     } else if (f.id === 'donasiBarangForm') {
-      const rows = barangDonasi();
-      rows.push({ nama: $('#dNama').value.trim(), wa: $('#dWa').value.trim(), barang: $('#dBarang').value.trim(), jumlah: $('#dJumlah').value.trim(), alamat: $('#dAlamat').value.trim(), status: 'Menunggu', waktu: new Date().toLocaleString('id-ID') });
-      saveList(DONATION_KEY, rows);
-      f.reset();
-      renderView(false);
-      toast('Pendaftaran donasi barang tersimpan');
+      try {
+        await BALAPApi.addDonation({
+          nama: $('#dNama').value.trim(),
+          wa: $('#dWa').value.trim(),
+          barang: $('#dBarang').value.trim(),
+          jumlah: $('#dJumlah').value.trim(),
+          alamat: $('#dAlamat').value.trim()
+        });
+        if (sessionRole) await loadRouteData(route());
+        f.reset();
+        renderView(false);
+        toast('Pendaftaran donasi barang berhasil dikirim.');
+      } catch (error) {
+        toast(error.message);
+      }
     } else if (f.id === 'settingsForm') {
       if (sessionRole !== 'admin') { toast('Hanya admin yang dapat mengubah pengaturan'); return; }
       try {
@@ -549,7 +972,32 @@
         const logo = await imageFileToDataUrl($('#sLogoFile').files[0]) || $('#sLogo').value.trim();
         const banner = await imageFileToDataUrl($('#sBannerFile').files[0]) || $('#sBanner').value.trim();
         const qris = await imageFileToDataUrl($('#sQrisFile').files[0]) || $('#sQris').value.trim();
-        store(SETTINGS_KEY, { ...oldSettings, logo, banner, qris, posko: $('#sPosko').value.trim(), alamat: $('#sAlamat').value.trim(), cp: $('#sCp').value.trim(), wa: $('#sWa').value.trim() });
+        const pitstops = D.pitstops.map(p => ({
+          kode: p.kode,
+          nama: $('#sPitName-' + p.kode).value.trim(),
+          isi: $('#sPitCategory-' + p.kode).value.trim(),
+          deskripsi: $('#sPitDescription-' + p.kode).value.trim()
+        }));
+        const siteSettings = {
+          organisasi: $('#sOrganisasi').value.trim(),
+          slogan: $('#sSlogan').value.trim(),
+          tanggalAcara: $('#sTanggalAcara').value.trim(),
+          jamAcara: $('#sJamAcara').value.trim(),
+          lokasiAcara: $('#sLokasiAcara').value.trim(),
+          posko: $('#sPosko').value.trim(),
+          alamat: $('#sAlamat').value.trim(),
+          jam: $('#sJam').value.trim(),
+          cp: $('#sCp').value.trim(),
+          wa: $('#sWa').value.trim(),
+          donasiInfo: $('#sDonasiInfo').value.trim(),
+          namaBank: $('#sBankName').value.trim(),
+          nomorRekening: $('#sBankAccount').value.trim(),
+          pemilikRekening: $('#sBankHolder').value.trim(),
+          pitstops: pitstops,
+          kategoriPS4: $('#sKategoriPS4').value.split(/\r?\n/).map(item => item.trim()).filter(Boolean)
+        };
+        await saveSiteSettings(siteSettings);
+        store(SETTINGS_KEY, { ...oldSettings, ...siteSettings, logo, banner, qris });
         applySiteImages();
         renderChrome();
         renderView(false);
@@ -558,6 +1006,125 @@
         return;
       }
       toast('Pengaturan tersimpan');
+    } else if (f.id === 'logistikForm') {
+      if (sessionRole !== 'admin' || localPreview) { toast('Hanya admin yang dapat mengubah donatur logistik.'); return; }
+      try {
+        const entries = Array.from(f.querySelectorAll('[data-logistics-row]')).map(row => {
+          const value = field => row.querySelector('[data-field="' + field + '"]').value.trim();
+          return {
+            hari: value('hari'),
+            tanggal: value('tanggal'),
+            kategori: value('kategori'),
+            barang: value('barang'),
+            donatur: value('donatur')
+          };
+        }).filter(entry => Object.keys(entry).some(key => entry[key]));
+        await saveSiteSettings({
+          logistik: {
+            title: $('#logistikTitle').value.trim(),
+            periode: $('#logistikPeriod').value.trim(),
+            entries: entries
+          }
+        });
+        renderView(false);
+        toast('Informasi donatur logistik berhasil disimpan.');
+      } catch (error) {
+        toast(error.message);
+      }
+    } else if (f.id === 'stockGarapForm') {
+      try {
+        const values = new FormData(f);
+        const input = {
+          date: values.get('date'),
+          ps1: Number(values.get('ps1')), ps2: Number(values.get('ps2')),
+          ps3Anak: Number(values.get('ps3Anak')), ps3Seragam: Number(values.get('ps3Seragam')),
+          ps3Cowok: Number(values.get('ps3Cowok')), ps3Religi: Number(values.get('ps3Religi')),
+          ps3Lainnya: Number(values.get('ps3Lainnya')), ps4: Number(values.get('ps4')),
+          ps5: Number(values.get('ps5')), boxPs4: Number(values.get('boxPs4'))
+        };
+        await BALAPApi.addGarap(input);
+        await loadRouteData('stok');
+        f.reset();
+        renderView(false);
+        toast('Rekap karung berhasil disimpan.');
+      } catch (error) {
+        toast(error.message);
+      }
+    } else if (f.id === 'annualIncomeForm') {
+      try {
+        await BALAPApi.saveAnnualIncome({
+          year: Number($('#annualIncomeYear').value),
+          amount: Number($('#annualIncomeAmount').value)
+        });
+        await loadRouteData('pendapatan');
+        f.reset();
+        renderView(false);
+        toast('Pendapatan tahunan berhasil disimpan.');
+      } catch (error) {
+        toast(error.message);
+      }
+    } else if (f.id === 'activityExpenseForm') {
+      try {
+        await BALAPApi.addFinance({
+          type: 'expense',
+          date: $('#activityExpenseDate').value,
+          amount: Number($('#activityExpenseAmount').value),
+          description: $('#activityExpenseDescription').value.trim()
+        });
+        await loadRouteData('penyaluran');
+        f.reset();
+        renderView(false);
+        toast('Biaya kegiatan berhasil disimpan.');
+      } catch (error) {
+        toast(error.message);
+      }
+    } else if (f.id === 'poskoForm') {
+      if (sessionRole !== 'admin') { toast('Hanya admin yang dapat mengubah informasi posko.'); return; }
+      try {
+        await saveSiteSettings({
+          posko: $('#poskoName').value.trim(),
+          alamat: $('#poskoAddress').value.trim(),
+          jam: $('#poskoHours').value.trim(),
+          cp: $('#poskoContact').value.trim(),
+          wa: $('#poskoPhone').value.trim()
+        });
+        renderView(false);
+        toast('Informasi posko berhasil disimpan.');
+      } catch (error) {
+        toast(error.message);
+      }
+    } else if (f.id === 'contactAddForm' || f.id === 'contactEditForm') {
+      if (sessionRole !== 'admin') { toast('Hanya admin yang dapat mengubah kontak person.'); return; }
+      try {
+        const currentContacts = (settingsLoad().contacts || D.kontak).map((item, index) =>
+          Object.assign({ id: 'contact-' + index }, item));
+        const contact = {
+          id: f.id === 'contactEditForm' ? f.getAttribute('data-contact-id') : 'contact-' + Date.now().toString(36),
+          peran: f.querySelector('[name="contactRole"]').value.trim(),
+          nama: f.querySelector('[name="contactName"]').value.trim(),
+          wa: f.querySelector('[name="contactWa"]').value.trim()
+        };
+        const contacts = f.id === 'contactEditForm'
+          ? currentContacts.map(item => item.id === contact.id ? contact : item)
+          : currentContacts.concat([contact]);
+        await saveSiteSettings({ contacts: contacts });
+        renderView(false);
+        toast('Kontak person berhasil disimpan.');
+      } catch (error) {
+        toast(error.message);
+      }
+    } else if (f.id === 'reportSignatoriesForm') {
+      if (sessionRole !== 'admin') { toast('Hanya admin yang dapat mengubah nama penandatangan.'); return; }
+      try {
+        await saveSiteSettings({
+          bendahara: $('#reportTreasurer').value.trim(),
+          ketuaPanitia: $('#reportChair').value.trim()
+        });
+        renderView(false);
+        toast('Nama penandatangan laporan berhasil disimpan.');
+      } catch (error) {
+        toast(error.message);
+      }
     } else if (f.id === 'activityForm') {
       const rows = activities();
       rows.push({ tahun: $('#aTahun').value, nama: $('#aNama').value.trim(), status: 'Tersimpan' });
@@ -565,18 +1132,91 @@
       renderView(false);
       toast('Kegiatan tersimpan');
     } else if (f.id === 'financeForm') {
-      const jenis = $('#fJenis').value;
-      const fin = financeLoad();
-      fin[jenis].push({ tanggal: $('#fTanggal').value, jumlah: Number($('#fJumlah').value), ket: $('#fKet').value.trim(), petugas: sessionRole || 'panitia' });
-      saveList(FINANCE_KEY, fin);
-      f.reset();
-      renderView(false);
-      renderChrome();
-      toast('Transaksi keuangan tersimpan');
+      try {
+        await BALAPApi.addFinance({
+          type: $('#fJenis').value,
+          date: $('#fTanggal').value,
+          amount: Number($('#fJumlah').value),
+          description: $('#fKet').value.trim()
+        });
+        await loadRouteData('kas');
+        f.reset();
+        renderView(false);
+        renderChrome();
+        toast('Transaksi tersimpan ke database');
+      } catch (error) {
+        toast(error.message);
+      }
+    } else if (f.id === 'saleForm') {
+      try {
+        await BALAPApi.addSale({
+          date: $('#saleDate').value,
+          code: $('#salePitStop').value,
+          rupiah: Number($('#saleRupiah').value),
+          voucher: Number($('#saleVoucher').value),
+          qris: Number($('#saleQris').value)
+        });
+        await loadRouteData('data-bazar');
+        f.reset();
+        renderView(false);
+        toast('Rekap penjualan tersimpan di Supabase');
+      } catch (error) {
+        toast(error.message);
+      }
+    } else if (f.id === 'garapForm') {
+      try {
+        await BALAPApi.addGarap({
+          date: $('#g-date').value,
+          ps1: Number($('#g-ps1').value),
+          ps2: Number($('#g-ps2').value),
+          ps3Anak: Number($('#g-ps3Anak').value),
+          ps3Seragam: Number($('#g-ps3Seragam').value),
+          ps3Cowok: Number($('#g-ps3Cowok').value),
+          ps3Religi: Number($('#g-ps3Religi').value),
+          ps3Lainnya: Number($('#g-ps3Lainnya').value),
+          ps4: Number($('#g-ps4').value),
+          ps5: Number($('#g-ps5').value),
+          boxPs4: Number($('#g-boxPs4').value)
+        });
+        await loadRouteData('data-bazar');
+        f.reset();
+        renderView(false);
+        toast('Rekap garap tersimpan di Supabase');
+      } catch (error) {
+        toast(error.message);
+      }
+    } else if (f.id === 'distributionForm') {
+      try {
+        await BALAPApi.addDistribution({
+          recipient: $('#pPenerima').value.trim(),
+          date: $('#pTanggal').value || null,
+          amount: Number($('#pJumlah').value),
+          description: $('#pKet').value.trim()
+        });
+        await loadRouteData('penyaluran');
+        f.reset();
+        renderView(false);
+        toast('Penyaluran tersimpan ke database');
+      } catch (error) {
+        toast(error.message);
+      }
+    } else if (f.id === 'userForm') {
+      try {
+        await BALAPApi.addUser({
+          email: $('#uEmail').value.trim(),
+          role: $('#uRole').value
+        });
+        await loadRouteData('pengaturan');
+        f.reset();
+        renderView(false);
+        toast('Undangan terkirim ke email panitia.');
+      } catch (error) {
+        toast(error.message);
+      }
     }
   });
 
-  window.addEventListener('hashchange', () => { $('.app').classList.remove('nav-open'); render(true); });
+  window.addEventListener('hashchange', () => { $('.app').classList.remove('nav-open'); renderRoute(true); });
 
   window.addEventListener('storage', e => {
     if (e.key !== CHAT_KEY) return;
@@ -591,7 +1231,30 @@
   });
 
   /* ---------- Mulai ---------- */
-  document.body.setAttribute('data-unread', unread(role));
-  if (!location.hash) location.hash = '#/' + home(); else render(false);
-  if (role === 'panitia' && unread('panitia')) toast(unread('panitia') + ' pertanyaan baru dari pengunjung');
+  async function initialize() {
+    $('#view').innerHTML = '<section class="card" role="status" aria-live="polite"><p class="empty">Memuat sesi dan data BALAP...</p></section>';
+    if (location.protocol === 'file:') {
+      setupRequired = false;
+    } else {
+      try {
+        const session = await BALAPApi.session();
+        setupRequired = session.setup_required;
+        invitePending = session.invite_pending;
+        pendingInviteEmail = invitePending && session.user ? session.user.email : '';
+        if (session.authenticated && session.user) {
+          sessionRole = session.user.role;
+          sessionUserId = session.user.id;
+          role = 'panitia';
+        }
+      } catch (error) {
+        toast(error.message);
+      }
+    }
+    document.body.setAttribute('data-unread', unread(role));
+    if (invitePending) location.hash = '#/login';
+    else if (!location.hash) location.hash = '#/' + home();
+    await renderRoute(false);
+    if (role === 'panitia' && unread('panitia')) toast(unread('panitia') + ' pertanyaan baru dari pengunjung');
+  }
+  initialize();
 })();

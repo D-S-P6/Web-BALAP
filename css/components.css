@@ -30,9 +30,12 @@
 .btn:hover { background: #2b2e33; }
 .btn.ghost { background: transparent; color: var(--ink); }
 .btn.ghost:hover { background: var(--soft); }
+.btn.danger { border-color: var(--red); color: var(--red); }
+.btn.danger:hover { background: #FBE3E6; }
 .btn.yellow { background: var(--yellow); border-color: var(--yellow); color: var(--ink); }
 .btn.yellow:hover { background: #ffc71f; }
 .btn.sm { min-height: 36px; padding: 0 14px; font-size: 14px; }
+.record-actions { margin-top: 10px; }
 
 .tabs { display: flex; flex-wrap: wrap; gap: 8px; }
 .tab { border: 1.5px solid var(--line); background: var(--card); border-radius: 999px; min-height: 40px; padding: 0 16px; font-weight: 600; }
@@ -47,5 +50,7 @@
 .form { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
 .field { display: flex; flex-direction: column; gap: 6px; flex: 1 1 180px; min-width: 0; }
 .field label { font-size: 13px; font-weight: 600; color: var(--muted); }
+.role-control { display: flex; align-items: center; gap: 8px; min-width: 230px; }
+.role-control select { min-width: 110px; width: auto; flex: 1; }
 input, select, textarea { font: inherit; color: var(--ink); background: #fff; border: 1.5px solid #CFD0D4; border-radius: 10px; min-height: 44px; padding: 0 12px; width: 100%; }
 textarea { padding: 10px 12px; min-height: 96px; resize: vertical; }
